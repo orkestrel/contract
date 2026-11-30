@@ -45,7 +45,7 @@ describe('JSONCloner', () => {
 		expect(Reflect.ownKeys(JSONCloner.prototype)).toEqual(['constructor', 'clone'])
 	})
 
-	it('does not observe the retained source during construction', () => {
+	it('never observes the retained source during construction', () => {
 		const observations: PropertyKey[] = []
 		const source = new Proxy(
 			{},

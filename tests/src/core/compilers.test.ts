@@ -224,7 +224,8 @@ describe('shape-valued contracts', () => {
 		expect(output).toBe(input)
 		expect(Object.keys(output ?? {})).toEqual(['b', 'a'])
 		expect(Object.getPrototypeOf(output)).toBeNull()
-		if (isRecord(output)) Reflect.set(output, 'a', 3)
+		if (!isRecord(output)) throw new Error('Expected record output')
+		Reflect.set(output, 'a', 3)
 		expect(input.a).toBe(3)
 		const marked = Object.assign(Object.create(null), {
 			b: 2,
@@ -765,23 +766,26 @@ describe('validateShape', () => {
 				'validateShape: every structural child must be a shape',
 			],
 		]),
-	)('%s refuses an accessor-backed property entry without invoking it', (_name, entry, message) => {
-		const reads = new ObservationCounter()
-		const properties: Record<string, ContractShape> = {}
-		Object.defineProperty(properties, 'value', {
-			enumerable: true,
-			get() {
-				reads.increment()
-				return stringShape()
-			},
-		})
-		const error = captureContractError(() => entry({ category: 'object', properties }))
+	)(
+		'refuses an accessor-backed property entry without invoking it (%s)',
+		(_name, entry, message) => {
+			const reads = new ObservationCounter()
+			const properties: Record<string, ContractShape> = {}
+			Object.defineProperty(properties, 'value', {
+				enumerable: true,
+				get() {
+					reads.increment()
+					return stringShape()
+				},
+			})
+			const error = captureContractError(() => entry({ category: 'object', properties }))
 
-		expect(reads.value).toBe(0)
-		expect(error.code).toBe('structure')
-		expect(error.message).toBe(message)
-		expect(error.context?.path).toEqual(['properties', 'value'])
-	})
+			expect(reads.value).toBe(0)
+			expect(error.code).toBe('structure')
+			expect(error.message).toBe(message)
+			expect(error.context?.path).toEqual(['properties', 'value'])
+		},
+	)
 
 	it.each(
 		Object.freeze<ReadonlyArray<readonly [string, (shape: ContractShape) => unknown, boolean]>>([
@@ -802,51 +806,56 @@ describe('validateShape', () => {
 			['createContract', (shape: ContractShape) => createContract(shape), true],
 		]),
 	)(
-		'%s applies descriptor-first accessor policy across all 49 node fields',
+		'applies descriptor-first accessor policy across all 49 node fields (%s)',
 		(_name, entry, ownership) => {
 			const cases = Object.values(COMPLETE_SHAPES).flatMap((source) =>
 				Object.keys(source).map((field) => ({ source, field })),
 			)
-			for (const { source, field } of cases) {
+			const outcomes = cases.map(({ source, field }) => {
 				const category = source.category
-				{
-					const reads = new ObservationCounter()
-					const node: ContractShape = structuredClone(source)
-					const root: ContractShape =
-						category === 'optional' ? { category: 'object', properties: { value: node } } : node
-					const captured: unknown = Reflect.get(source, field)
-					Object.defineProperty(node, field, {
-						enumerable: true,
-						configurable: true,
-						get() {
-							reads.increment()
-							return field === 'pattern' ? Object.freeze(new RegExp('')) : captured
-						},
-					})
-
-					const outcome = attempt(() => entry(root))
-					expect(outcome.success, `${category}.${field}`).toBe(field === 'pattern')
-					expect(
-						field === 'pattern' ? reads.value >= 2 : reads.value === 0,
-						`${category}.${field}`,
-					).toBe(true)
-					if (outcome.success) continue
-					expect(isContractError(outcome.error), `${category}.${field}`).toBe(true)
-					if (!isContractError(outcome.error)) continue
-					const prefix = category === 'optional' ? ['properties', 'value'] : []
-					const path = field === 'category' ? prefix : [...prefix, field]
-					const message =
-						field === 'category'
-							? ownership
-								? 'cloneShape: every node needs an own data discriminant'
-								: 'validateShape: every node must be a recognized shape'
-							: ownership
-								? 'cloneShape: shape accessors cannot be owned faithfully'
-								: 'validateShape: every node must be a recognized shape'
-					expect(outcome.error.code, `${category}.${field}`).toBe('structure')
-					expect(outcome.error.message, `${category}.${field}`).toBe(message)
-					expect(outcome.error.context?.path, `${category}.${field}`).toEqual(path)
+				const reads = new ObservationCounter()
+				const node: ContractShape = structuredClone(source)
+				const root: ContractShape =
+					category === 'optional' ? { category: 'object', properties: { value: node } } : node
+				const captured: unknown = Reflect.get(source, field)
+				Object.defineProperty(node, field, {
+					enumerable: true,
+					configurable: true,
+					get() {
+						reads.increment()
+						return field === 'pattern' ? Object.freeze(new RegExp('')) : captured
+					},
+				})
+				return { category, field, reads, outcome: attempt(() => entry(root)) }
+			})
+			for (const { category, field, reads, outcome } of outcomes) {
+				expect(outcome.success, `${category}.${field}`).toBe(field === 'pattern')
+				expect(
+					field === 'pattern' ? reads.value >= 2 : reads.value === 0,
+					`${category}.${field}`,
+				).toBe(true)
+			}
+			for (const { category, field, outcome } of outcomes.filter(
+				(item) => item.field !== 'pattern',
+			)) {
+				if (outcome.success) throw new Error(`Expected refusal for ${category}.${field}`)
+				expect(isContractError(outcome.error), `${category}.${field}`).toBe(true)
+				if (!isContractError(outcome.error)) {
+					throw new Error(`Expected ContractError for ${category}.${field}`)
 				}
+				const prefix = category === 'optional' ? ['properties', 'value'] : []
+				const path = field === 'category' ? prefix : [...prefix, field]
+				const message =
+					field === 'category'
+						? ownership
+							? 'cloneShape: every node needs an own data discriminant'
+							: 'validateShape: every node must be a recognized shape'
+						: ownership
+							? 'cloneShape: shape accessors cannot be owned faithfully'
+							: 'validateShape: every node must be a recognized shape'
+				expect(outcome.error.code, `${category}.${field}`).toBe('structure')
+				expect(outcome.error.message, `${category}.${field}`).toBe(message)
+				expect(outcome.error.context?.path, `${category}.${field}`).toEqual(path)
 			}
 			expect(cases.map(({ source, field }) => `${source.category}.${field}`).sort()).toEqual(
 				Object.entries(SHAPE_FIELDS)
@@ -869,7 +878,7 @@ describe('validateShape', () => {
 			['compileReporter', (shape: ContractShape) => compileReporter(shape, undefined)],
 			['compileAuditor', (shape: ContractShape) => compileAuditor(shape, undefined)],
 		]),
-	)('%s performs two present-data node-field reads and none after capture', (_name, entry) => {
+	)('performs two present-data node-field reads and none after capture (%s)', (_name, entry) => {
 		const reads = new ObservationCounter()
 		const source = new Proxy({ category: 'string', min: 1 } satisfies ContractShape, {
 			get(target, property, receiver) {
@@ -934,7 +943,7 @@ describe('validateShape', () => {
 			// eight doors above it, because it reaches the declaration the same way.
 			['createContract', (shape: ContractShape) => createContract(shape)],
 		]),
-	)('%s retains the two-read property-entry population without a third read', (_name, entry) => {
+	)('retains the two-read property-entry population without a third read (%s)', (_name, entry) => {
 		const captured = numberShape()
 		const later = stringShape()
 		const reads = new ObservationCounter()
@@ -1087,7 +1096,7 @@ describe('validateShape', () => {
 						: laterNode
 				Reflect.set(laterNode, field, alternate)
 				// A date shape declares no pattern, so the date opposite drops it.
-				if (name === 'string.date') Reflect.deleteProperty(laterNode, 'pattern')
+				expect(name !== 'string.date' || Reflect.deleteProperty(laterNode, 'pattern')).toBe(true)
 				const laterSchema = compileSchema(laterRoot)
 				expect(laterSchema, `${name} observable opposite`).not.toEqual(stableSchema)
 
@@ -1239,22 +1248,23 @@ describe('validateShape', () => {
 					'cloneShape: failed to create an owned shape snapshot',
 				)
 
-				const presenceErrors: ContractError[] = []
-				if (field !== 'category') {
-					const presenceTarget: ContractShape = structuredClone(source)
-					Reflect.deleteProperty(presenceTarget, field)
-					const presenceTrap = new Proxy(presenceTarget, {
-						has(current, property) {
-							if (property === field) throw new Error('presence trap')
-							return Reflect.has(current, property)
-						},
-					})
-					const presenceRoot: ContractShape =
-						category === 'optional'
-							? { category: 'object', properties: { value: presenceTrap } }
-							: presenceTrap
-					presenceErrors.push(captureContractError(() => cloneShape(presenceRoot)))
-				}
+				const presenceErrors: ContractError[] = (field === 'category' ? [] : [field]).map(
+					(presentField) => {
+						const presenceTarget: ContractShape = structuredClone(source)
+						Reflect.deleteProperty(presenceTarget, presentField)
+						const presenceTrap = new Proxy(presenceTarget, {
+							has(current, property) {
+								if (property === presentField) throw new Error('presence trap')
+								return Reflect.has(current, property)
+							},
+						})
+						const presenceRoot: ContractShape =
+							category === 'optional'
+								? { category: 'object', properties: { value: presenceTrap } }
+								: presenceTrap
+						return captureContractError(() => cloneShape(presenceRoot))
+					},
+				)
 				expect(presenceErrors.map((error) => error.code)).toEqual(
 					field === 'category' ? [] : ['clone'],
 				)
@@ -1274,7 +1284,8 @@ describe('validateShape', () => {
 		expect([...alternates.keys()].sort()).toEqual([...members].sort())
 		const incomplete = new Set(members)
 		const omitted = incomplete.values().next().value
-		if (omitted !== undefined) incomplete.delete(omitted)
+		if (omitted === undefined) throw new Error('Expected at least one member')
+		incomplete.delete(omitted)
 		expect([...incomplete].sort()).not.toEqual([...alternates.keys()].sort())
 	})
 
@@ -1373,9 +1384,13 @@ describe('validateShape', () => {
 			])
 			for (const result of outcomes) {
 				expect(result.outcome.success, `${entry.name} at ${result.name}`).toBe(false)
-				if (result.outcome.success) continue
+				if (result.outcome.success) {
+					throw new Error(`Expected refusal for ${entry.name} at ${result.name}`)
+				}
 				expect(isContractError(result.outcome.error), `${entry.name} at ${result.name}`).toBe(true)
-				if (!isContractError(result.outcome.error)) continue
+				if (!isContractError(result.outcome.error)) {
+					throw new Error(`Expected ContractError for ${entry.name} at ${result.name}`)
+				}
 				expect(result.outcome.error.message, `${entry.name} at ${result.name}`).toBe(entry.message)
 				expect(result.outcome.error.code, `${entry.name} at ${result.name}`).toBe(entry.code)
 				expect(result.outcome.error.context, `${entry.name} at ${result.name}`).toEqual(
@@ -1442,9 +1457,9 @@ describe('validateShape', () => {
 			expect(outcomes).toHaveLength(10)
 			for (const outcome of outcomes) {
 				expect(outcome.success).toBe(false)
-				if (outcome.success) continue
+				if (outcome.success) throw new Error('Expected refusal')
 				expect(isContractError(outcome.error)).toBe(true)
-				if (!isContractError(outcome.error)) continue
+				if (!isContractError(outcome.error)) throw new Error('Expected ContractError')
 				expect(outcome.error.code).toBe('structure')
 				expect(outcome.error.message).toBe('validateShape: every node must be a recognized shape')
 			}
@@ -1590,9 +1605,11 @@ describe('validateShape', () => {
 			])
 			for (const result of outcomes) {
 				expect(result.outcome.success, `${result.name} accepted ${entry.code}`).toBe(false)
-				if (result.outcome.success) continue
+				if (result.outcome.success) {
+					throw new Error(`${result.name} accepted ${entry.code}`)
+				}
 				expect(isContractError(result.outcome.error)).toBe(true)
-				if (!isContractError(result.outcome.error)) continue
+				if (!isContractError(result.outcome.error)) throw new Error('Expected ContractError')
 				expect(result.outcome.error.code).toBe(entry.code)
 			}
 		}
@@ -2033,7 +2050,7 @@ describe('validateShape', () => {
 		)
 	})
 
-	it('does not throw on legal placements', () => {
+	it('never throws on legal placements', () => {
 		// optional as a direct object property
 		expect(() => validateShape(objectShape({ bio: optionalShape(stringShape()) }))).not.toThrow()
 		// bounds where min === max
@@ -2795,14 +2812,14 @@ describe('malformed shape children', () => {
 			})
 			const first = observed[0] ?? ''
 			const rule = first.slice(first.indexOf(': ') + 2)
-			for (const line of observed) {
-				if (line.slice(line.indexOf(': ') + 2) !== rule) disobedient.push(`${entry.name} — ${line}`)
-			}
-			// The prefix names the boundary that OWNS the rule: every case here is a
-			// declaration rule the shared gate enforces.
-			if (!rule.includes('validateShape: ')) {
-				disobedient.push(`${entry.name} — wrong owner: ${rule}`)
-			}
+			disobedient.push(
+				...observed
+					.filter((line) => line.slice(line.indexOf(': ') + 2) !== rule)
+					.map((line) => `${entry.name} — ${line}`),
+				// The prefix names the boundary that OWNS the rule: every case here is a
+				// declaration rule the shared gate enforces.
+				...(rule.includes('validateShape: ') ? [] : [`${entry.name} — wrong owner: ${rule}`]),
+			)
 		}
 
 		expect(disobedient).toEqual([])
@@ -3012,9 +3029,13 @@ describe('malformed shape children', () => {
 			])
 			for (const result of outcomes) {
 				expect(result.outcome.success, `${entry.name} at ${result.name}`).toBe(false)
-				if (result.outcome.success) continue
+				if (result.outcome.success) {
+					throw new Error(`Expected refusal for ${entry.name} at ${result.name}`)
+				}
 				expect(isContractError(result.outcome.error), `${entry.name} at ${result.name}`).toBe(true)
-				if (!isContractError(result.outcome.error)) continue
+				if (!isContractError(result.outcome.error)) {
+					throw new Error(`Expected ContractError for ${entry.name} at ${result.name}`)
+				}
 				expect(result.outcome.error.code, `${entry.name} at ${result.name}`).toBe('structure')
 				expect(result.outcome.error.context?.path, `${entry.name} at ${result.name}`).toEqual(
 					entry.path ?? result.outcome.error.context?.path,
@@ -3129,12 +3150,15 @@ describe('malformed shape children', () => {
 					{ name: 'createContract', outcome: attempt(() => createContract(malformed)) },
 				]
 			})
-			for (const door of outcomes) {
-				if (door.outcome.success) escaped.push(`${intrinsic.label} accepted at ${door.name}`)
-				else if (!isContractError(door.outcome.error)) {
-					escaped.push(`${intrinsic.label} at ${door.name}`)
-				}
-			}
+			escaped.push(
+				...outcomes.flatMap((door) =>
+					door.outcome.success
+						? [`${intrinsic.label} accepted at ${door.name}`]
+						: isContractError(door.outcome.error)
+							? []
+							: [`${intrinsic.label} at ${door.name}`],
+				),
+			)
 		}
 
 		expect(escaped).toEqual([])
@@ -3196,16 +3220,20 @@ describe('malformed shape children', () => {
 				},
 				{ name: 'ShapeValidator', outcome: attempt(() => new ShapeValidator(shape).validate()) },
 			])
-			for (const door of doors) {
-				if (!door.outcome.success) refused.push(`${subject.name} at ${door.name}`)
-			}
+			refused.push(
+				...doors
+					.filter((door) => !door.outcome.success)
+					.map((door) => `${subject.name} at ${door.name}`),
+			)
 
 			const owned = cloneShape(shape)
-			if (Object.getPrototypeOf(owned) !== Object.prototype) {
-				refused.push(`${subject.name} published a forged prototype`)
-			}
-			if (Object.hasOwn(owned, 'escape')) refused.push(`${subject.name} published class behavior`)
-			if (!Object.isFrozen(owned)) refused.push(`${subject.name} published an unfrozen root`)
+			refused.push(
+				...(Object.getPrototypeOf(owned) !== Object.prototype
+					? [`${subject.name} published a forged prototype`]
+					: []),
+				...(Object.hasOwn(owned, 'escape') ? [`${subject.name} published class behavior`] : []),
+				...(!Object.isFrozen(owned) ? [`${subject.name} published an unfrozen root`] : []),
+			)
 			expect(owned).toEqual({ category: 'string', min: 1 })
 		}
 
@@ -3558,7 +3586,7 @@ describe('compileSchema', () => {
 })
 
 describe('null / json compileGuard', () => {
-	it('null guard accepts only null', () => {
+	it('`nullShape` accepts only null', () => {
 		const guard = compileGuard(nullShape())
 		expect(guard(null)).toBe(true)
 		expect(guard(undefined)).toBe(false)
@@ -3566,7 +3594,7 @@ describe('null / json compileGuard', () => {
 		expect(guard('null')).toBe(false)
 	})
 
-	it('json guard accepts nested JSON trees and rejects functions, NaN, Infinity, cycles, Date', () => {
+	it('`jsonShape` accepts nested JSON trees and rejects functions, NaN, Infinity, cycles, Date', () => {
 		const guard = compileGuard(jsonShape())
 		expect(guard(null)).toBe(true)
 		expect(guard(42)).toBe(true)
@@ -3616,7 +3644,7 @@ describe('compileGuard', () => {
 		expect(guard({})).toBe(true)
 	})
 
-	it('handles union / nullable / literal / array', () => {
+	it('validates union, nullable, literal, and array shapes', () => {
 		const id = compileGuard(unionShape(stringShape(), integerShape()))
 		expect(id('x')).toBe(true)
 		expect(id(3)).toBe(true)
@@ -3665,7 +3693,7 @@ describe('compileGuard', () => {
 		expect(parse(undefined)).toBeUndefined()
 	})
 
-	it('oneOfShape rejects a value matching more than one variant (exactly-one semantics)', () => {
+	it('`oneOfShape` rejects a value matching more than one variant (exactly-one semantics)', () => {
 		const guard = compileGuard(oneOfShape(numberShape(), integerShape()))
 		// 3 is guard-valid against BOTH numberShape and integerShape — the emitted
 		// JSON Schema `oneOf` requires EXACTLY one match, so the compiled guard
@@ -3675,14 +3703,14 @@ describe('compileGuard', () => {
 		expect(guard('x')).toBe(false) // matches neither
 	})
 
-	it('raw accepts defined values and the guard stays total on adversarial input', () => {
+	it('`raw` accepts defined values and stays total on adversarial input', () => {
 		expect(compileGuard(rawShape({}))(Symbol('x'))).toBe(true)
 		const guard = compileGuard(objectShape({ name: stringShape() }))
 		expect(() => guard(null)).not.toThrow()
 		expect(guard(null)).toBe(false)
 	})
 
-	it('an open object guard is total on hostile keys (__proto__, constructor) — no pollution', () => {
+	it('keeps an open object guard total on hostile keys without pollution', () => {
 		const guard = compileGuard(recordShape(integerShape()))
 		const parse = compileParser(recordShape(integerShape()))
 		const fromJSON: unknown = JSON.parse('{"__proto__":1}')
@@ -3717,7 +3745,7 @@ describe('compileGuard', () => {
 		expect(error.message).toBe('compileParser: object could not be read')
 	})
 
-	it('an open object guard/parse agree that a __proto__ own key round-trips faithfully', () => {
+	it('agrees between open object guard and parse that a __proto__ own key round-trips faithfully', () => {
 		const parse = compileParser(recordShape(integerShape()))
 		const fromJSON: unknown = JSON.parse('{"__proto__":5}')
 		const parsed = parse(fromJSON)
@@ -3728,7 +3756,7 @@ describe('compileGuard', () => {
 		expect(JSON.stringify(record)).toBe('{"__proto__":5}')
 	})
 
-	it('compiled object artifacts share the own-enumerable-string property view', () => {
+	it('shares the own-enumerable-string property view across compiled object artifacts', () => {
 		const shape = objectShape({ x: booleanShape() }, { additionalProperties: true })
 		const value = createNonEnumerableRecord('x', 'bad')
 		const guard = compileGuard(shape)
@@ -4221,7 +4249,7 @@ describe('compileAuditor — strict soundness matrix', () => {
 		['composite', compositeShape(2)],
 	]
 
-	it('audit(v).length === 0 iff guard(v), across every leaf/composite shape and sample', () => {
+	it('agrees between audit emptiness and guard acceptance across every leaf/composite shape and sample', () => {
 		const observed = shapes.flatMap(([label, shape]) => {
 			const guard = compileGuard(shape)
 			return SOUNDNESS_SAMPLE.map((value, index) => {
@@ -4350,7 +4378,7 @@ describe('compileAuditor — strict coercion delta', () => {
 })
 
 describe('compileAuditor — strict unions', () => {
-	it('anyOf is empty when one strict variant accepts the value', () => {
+	it('`anyOf` reports empty when one strict variant accepts the value', () => {
 		const shape = unionShape(
 			objectShape({ name: stringShape() }),
 			objectShape({ name: stringShape(), count: integerShape() }),
@@ -4361,7 +4389,7 @@ describe('compileAuditor — strict unions', () => {
 		expect(compileGuard(shape)(value)).toBe(true)
 	})
 
-	it('oneOf is empty only for exactly one strict match', () => {
+	it('`oneOf` reports empty only for exactly one strict match', () => {
 		const exclusive = oneOfShape(stringShape(), booleanShape())
 		expect(compileAuditor(exclusive, 'a')).toEqual([])
 		expect(compileAuditor(exclusive, 1).length).toBeGreaterThan(0)
@@ -4370,7 +4398,7 @@ describe('compileAuditor — strict unions', () => {
 		expect(compileAuditor(overlapping, 'a')).toEqual([{ reason: 'oneOf', path: [], matched: 2 }])
 	})
 
-	it('anyOf accepts at the first clean variant, so a later variant raises no refusal', () => {
+	it('`anyOf` accepts at the first clean variant so a later variant raises no refusal', () => {
 		// An object variant probes the prototype before it reads anything, and this
 		// value's probe throws. Declared behind a variant that already accepts the
 		// value, that probe is never reached: `is` stops at the first accepting
@@ -4393,7 +4421,7 @@ describe('compileAuditor — strict unions', () => {
 		expect(error.context).toEqual({ path: [], shape: 'object' })
 	})
 
-	it('anyOf with no clean variant keeps the refusal and the report it publishes', () => {
+	it('`anyOf` keeps the refusal and the report it publishes when no variant is clean', () => {
 		const hostile = createThrowingPrototype(new Error('prototype read'))
 		const shape = unionShape(stringShape(), objectShape({ b: numberShape() }))
 
@@ -4489,14 +4517,14 @@ describe('createContract — audit wiring', () => {
 })
 
 describe('null / json compileParser', () => {
-	it('null parser is an identity on null, undefined otherwise', () => {
+	it('`nullShape` acts as an identity on null and returns undefined otherwise', () => {
 		const parse = compileParser(nullShape())
 		expect(parse(null)).toBeNull()
 		expect(parse('null')).toBeUndefined()
 		expect(parse(undefined)).toBeUndefined()
 	})
 
-	it('json parser is an identity for valid JSON, undefined for invalid', () => {
+	it('`jsonShape` acts as an identity for valid JSON and returns undefined for invalid', () => {
 		const parse = compileParser(jsonShape())
 		expect(parse({ a: 1 })).toEqual({ a: 1 })
 		expect(parse(42)).toBe(42)
@@ -4602,7 +4630,7 @@ describe('compileParser', () => {
 		expect(compileParser(nullableShape(integerShape()))('7')).toBe(7)
 	})
 
-	it('union returns the first variant that both parses and guards', () => {
+	it('`union` returns the first variant that both parses and guards', () => {
 		const parse = compileParser(unionShape(integerShape(), stringShape()))
 		// '36' is already guard-valid as a string (clause A), so it is returned
 		// unchanged rather than coerced by the integer variant.
@@ -4610,21 +4638,21 @@ describe('compileParser', () => {
 		expect(parse('hello')).toBe('hello')
 	})
 
-	it('union returns a guard-valid value unchanged rather than coerced by an earlier variant', () => {
+	it('`union` returns a guard-valid value unchanged rather than coerced by an earlier variant', () => {
 		const parse = compileParser(unionShape(stringShape(), integerShape()))
 		expect(parse(37)).toBe(37) // guard-valid through the integer variant — not coerced to '37'
 		expect(parse('37')).toBe('37') // already guard-valid through the string variant — unchanged
 		expect(parse(true)).toBeUndefined() // guard-invalid against every variant
 	})
 
-	it('oneOfShape parse rejects an input matching more than one variant', () => {
+	it('`oneOfShape` rejects an input matching more than one variant', () => {
 		const parse = compileParser(oneOfShape(numberShape(), integerShape()))
 		expect(parse(3)).toBeUndefined() // matches both variants — ambiguous, rejected
 		expect(parse(3.5)).toBe(3.5) // matches numberShape only
 		expect(parse('x')).toBeUndefined() // matches neither
 	})
 
-	it('union returns a guard-valid object by reference through the identity pass', () => {
+	it('`union` returns a guard-valid object by reference through the identity pass', () => {
 		const parse = compileParser(
 			unionShape(
 				objectShape({ name: stringShape() }),
@@ -4682,7 +4710,7 @@ describe('compileParser', () => {
 	// parsers' by-identity clause A does not apply to compiled array/object parsers —
 	// hence the focused B-only check rather than `soundnessViolations`.) Violations
 	// are gathered into one array and asserted empty (no conditional `expect`).
-	it('refined leaves: every non-undefined compiled parse satisfies the guard', () => {
+	it('satisfies the guard for every non-undefined compiled parse of refined leaves', () => {
 		const shapes = [
 			stringShape({ min: 2, max: 4, pattern: /^[a-z]+$/ }),
 			numberShape({ min: -1, max: 1 }),
@@ -4697,20 +4725,23 @@ describe('compileParser', () => {
 		for (const [shapeIndex, shape] of shapes.entries()) {
 			const parse = compileParser(shape)
 			const guard = compileGuard(shape)
-			for (const index of iterateIndices(() => SOUNDNESS_SAMPLE.length)) {
-				const outcome = attempt(() => parse(SOUNDNESS_SAMPLE[index]))
-				if (!outcome.success) {
-					if (!isContractError(outcome.error)) violations.push(`raw@shape${shapeIndex}@${index}`)
-					continue
-				}
-				const parsed = outcome.value
-				if (parsed !== undefined && !guard(parsed)) violations.push(`shape${shapeIndex}@${index}`)
-			}
+			violations.push(
+				...iterateIndices(() => SOUNDNESS_SAMPLE.length).flatMap((index) => {
+					const outcome = attempt(() => parse(SOUNDNESS_SAMPLE[index]))
+					return !outcome.success
+						? isContractError(outcome.error)
+							? []
+							: [`raw@shape${shapeIndex}@${index}`]
+						: outcome.value !== undefined && !guard(outcome.value)
+							? [`shape${shapeIndex}@${index}`]
+							: []
+				}),
+			)
 		}
 		expect(violations).toEqual([])
 	})
 
-	it('an in-bounds value round-trips through createContract.parse and is', () => {
+	it('round-trips an in-bounds value through createContract.parse and is', () => {
 		const contract = createContract(
 			objectShape({
 				name: stringShape({ min: 1, max: 5 }),
@@ -4731,21 +4762,24 @@ describe('compileReporter — soundness matrix', () => {
 		['composite', compositeShape(2)],
 	]
 
-	it('explain(v).length === 0 iff parse(v) is defined across the readable sample corpus', () => {
+	it('agrees between empty explain faults and defined parse across the readable sample corpus', () => {
 		const violations: string[] = []
 		for (const [label, shape] of shapes) {
 			const parse = compileParser(shape)
-			for (const index of iterateIndices(() => SOUNDNESS_SAMPLE.length)) {
-				const value = SOUNDNESS_SAMPLE[index]
-				const empty = compileReporter(shape, value).length === 0
-				const outcome = attempt(() => parse(value))
-				if (!outcome.success) {
-					if (!isContractError(outcome.error)) violations.push(`raw@${label}@${index}`)
-					continue
-				}
-				const defined = outcome.value !== undefined
-				if (empty !== defined) violations.push(`${label}@${index}`)
-			}
+			violations.push(
+				...iterateIndices(() => SOUNDNESS_SAMPLE.length).flatMap((index) => {
+					const value = SOUNDNESS_SAMPLE[index]
+					const empty = compileReporter(shape, value).length === 0
+					const outcome = attempt(() => parse(value))
+					return !outcome.success
+						? isContractError(outcome.error)
+							? []
+							: [`raw@${label}@${index}`]
+						: empty !== (outcome.value !== undefined)
+							? [`${label}@${index}`]
+							: []
+				}),
+			)
 		}
 		expect(violations).toEqual([])
 	})
@@ -4778,7 +4812,7 @@ describe('compileReporter — object faults', () => {
 		])
 	})
 
-	it('an absent optional key produces no fault', () => {
+	it('produces no fault for an absent optional key', () => {
 		const shape = objectShape({ bio: optionalShape(stringShape()) })
 		expect(compileReporter(shape, {})).toEqual([])
 	})
@@ -4799,14 +4833,14 @@ describe('compileReporter — object faults', () => {
 		])
 	})
 
-	it('a closed object never faults on extra keys (parse silently drops them)', () => {
+	it('never faults on extra keys in a closed object (parse silently drops them)', () => {
 		const shape = objectShape({ id: stringShape() })
 		const faults = compileReporter(shape, { id: 'a', extra: 1, another: 2 })
 		expect(faults).toEqual([])
 		expect(compileParser(shape)({ id: 'a', extra: 1 })).toEqual({ id: 'a' })
 	})
 
-	it('a constraining additionalProperties shape recurses extras and faults', () => {
+	it('recurses extras and faults for a constraining additionalProperties shape', () => {
 		const shape = objectShape({ id: stringShape() }, { additionalProperties: integerShape() })
 		const faults = compileReporter(shape, { id: 'a', extra: 'not-a-number' })
 		expect(faults).toEqual([
@@ -4907,7 +4941,7 @@ describe('compileReporter — string constraint faults', () => {
 		])
 	})
 
-	it('a coercible number-as-string reports no fault (mirrors parse, not is)', () => {
+	it('reports no fault for a coercible number-as-string (mirrors parse, not is)', () => {
 		const shape = stringShape({ min: 1 })
 		expect(compileReporter(shape, 42)).toEqual([])
 		expect(compileParser(shape)(42)).toBe('42')
@@ -4915,7 +4949,7 @@ describe('compileReporter — string constraint faults', () => {
 })
 
 describe('compiled string leaves — the pattern fault both doors publish', () => {
-	it('the auditor and the reporter report one pattern fault with the same limit and path', () => {
+	it('reports one pattern fault with the same limit and path from both auditor and reporter', () => {
 		const shape = stringShape({ pattern: /^[a-z]+$/ })
 		const fault = {
 			reason: 'constraint',
@@ -4930,7 +4964,7 @@ describe('compiled string leaves — the pattern fault both doors publish', () =
 		expect(compileReporter(shape, 'A1', ['properties', 'name'])).toEqual([fault])
 	})
 
-	it('one compiled plan answers every value alike however many answers came before', () => {
+	it('answers every value alike from one compiled plan however many answers came before', () => {
 		// The plan reads the declaration's `pattern` accessor once and carries the
 		// stateless rebuild into every answer, so a value's report must not depend on
 		// which values the same plan answered earlier.
@@ -4958,7 +4992,7 @@ describe('compiled string leaves — the pattern fault both doors publish', () =
 })
 
 describe('compileReporter — number/integer faults', () => {
-	it('a coercible numeric string reports no fault', () => {
+	it('reports no fault for a coercible numeric string', () => {
 		const shape = integerShape({ min: 0, max: 10 })
 		expect(compileReporter(shape, '42' /* out of range but coerces */)).toEqual([
 			{
@@ -4974,7 +5008,7 @@ describe('compileReporter — number/integer faults', () => {
 		expect(compileParser(integerShape())('7')).toBe(7)
 	})
 
-	it('a fractional value against an integer shape reports an integer constraint fault', () => {
+	it('reports an integer constraint fault for a fractional value against an integer shape', () => {
 		expect(compileReporter(integerShape(), 3.5)).toEqual([
 			{
 				reason: 'constraint',
@@ -4988,13 +5022,13 @@ describe('compileReporter — number/integer faults', () => {
 })
 
 describe('compileReporter — union / oneOf', () => {
-	it('anyOf: any matching variant reports empty', () => {
+	it('`anyOf` reports empty when any variant matches', () => {
 		const shape = unionShape(stringShape(), integerShape())
 		expect(compileReporter(shape, 'x')).toEqual([])
 		expect(compileReporter(shape, 5)).toEqual([])
 	})
 
-	it('anyOf: no matching variant reports a variant summary plus the closest variant faults', () => {
+	it('`anyOf` reports a variant summary plus the closest variant faults when no variant matches', () => {
 		const shape = unionShape(stringShape({ min: 10 }), integerShape({ min: 0 }))
 		const faults = compileReporter(shape, -1)
 		expect(faults[0]).toEqual({ reason: 'variant', path: [], variants: 2 })
@@ -5006,24 +5040,24 @@ describe('compileReporter — union / oneOf', () => {
 		expect(faults.length).toBe(2)
 	})
 
-	it('oneOf: zero matches reports matched:0 plus the closest variant faults', () => {
+	it('`oneOf` reports matched:0 plus the closest variant faults on zero matches', () => {
 		const shape = oneOfShape(stringShape({ pattern: /^a/ }), stringShape({ pattern: /^b/ }))
 		const faults = compileReporter(shape, 'x')
 		expect(faults[0]).toEqual({ reason: 'oneOf', path: [], matched: 0 })
 		expect(faults.length).toBeGreaterThan(1)
 	})
 
-	it('oneOf: exactly one match reports empty', () => {
+	it('`oneOf` reports empty on exactly one match', () => {
 		const shape = oneOfShape(stringShape({ pattern: /^a/ }), stringShape({ pattern: /^b/ }))
 		expect(compileReporter(shape, 'apple')).toEqual([])
 	})
 
-	it('oneOf: two-or-more matches reports matched >= 2 alone', () => {
+	it('`oneOf` reports matched >= 2 alone on two-or-more matches', () => {
 		const shape = oneOfShape(stringShape(), stringShape({ min: 0 }))
 		expect(compileReporter(shape, 'x')).toEqual([{ reason: 'oneOf', path: [], matched: 2 }])
 	})
 
-	it('anyOf: a clean variant leaves every later variant plan unrun', () => {
+	it('`anyOf` leaves every later variant plan unrun on a clean variant', () => {
 		// The drifting getter answers `1` to its first read and `'drifted'` to
 		// every read after, so the value itself records whether a later variant's
 		// object plan read it. An empty report proves nothing on its own here,
@@ -5107,7 +5141,7 @@ describe('compileReporter — hostile input containment', () => {
 })
 
 describe('createContract — explain wiring', () => {
-	it('present-but-undefined optional property: explain matches parse (accept)', () => {
+	it('accepts a present-but-undefined optional property across explain and parse', () => {
 		const shape = objectShape({ bio: optionalShape(stringShape()) })
 		const value = { bio: undefined }
 		const faults = compileReporter(shape, value)
@@ -5116,7 +5150,7 @@ describe('createContract — explain wiring', () => {
 		expect(parsed).toBeDefined()
 	})
 
-	it('present-but-undefined required raw property: explain matches parse (reject as missing)', () => {
+	it('rejects a present-but-undefined required raw property as missing across explain and parse', () => {
 		const shape = objectShape({ k: rawShape({}) })
 		const value = { k: undefined }
 		const faults = compileReporter(shape, value)
@@ -5126,7 +5160,7 @@ describe('createContract — explain wiring', () => {
 		expect(faults[0]).toMatchObject({ reason: 'missing', path: ['k'] })
 	})
 
-	it('top-level raw undefined reports the parser failure sentinel', () => {
+	it('reports the parser failure sentinel for top-level raw undefined', () => {
 		const shape = rawShape({})
 
 		expect(compileParser(shape)(undefined)).toBeUndefined()
@@ -5152,14 +5186,14 @@ describe('createContract — explain wiring', () => {
 		expect(faults.length).toBeLessThanOrEqual(FAULT_LIMIT)
 	})
 
-	it('explain(v) delegates to compileReporter(shape, v)', () => {
+	it('delegates explain to compileReporter', () => {
 		const shape = objectShape({ name: stringShape({ min: 1 }) })
 		const contract = createContract(shape)
 		expect(contract.explain({ name: '' })).toEqual(compileReporter(shape, { name: '' }))
 		expect(contract.explain({ name: 'Ada' })).toEqual([])
 	})
 
-	it('explain empty iff parse defined, on the compiled contract', () => {
+	it('matches empty explain against defined parse on the compiled contract', () => {
 		const shape = objectShape({ id: stringShape(), age: integerShape({ min: 0 }) })
 		const contract = createContract(shape)
 		const good = { id: 'x', age: 5 }
@@ -5178,7 +5212,7 @@ describe('Fault reason type', () => {
 })
 
 describe('null / json compileGenerator', () => {
-	it('null generator always emits null and passes the null guard', () => {
+	it('`nullShape` always emits null and passes the null guard', () => {
 		const guard = compileGuard(nullShape())
 		for (const seed of Array.from({ length: 20 }).keys()) {
 			const value = compileGenerator(nullShape(), seededRandom(seed))
@@ -5187,7 +5221,7 @@ describe('null / json compileGenerator', () => {
 		}
 	})
 
-	it('json generator output always passes the json guard, across many seeds', () => {
+	it('`jsonShape` always passes the json guard across many seeds', () => {
 		const guard = compileGuard(jsonShape())
 		for (const seed of Array.from({ length: 30 }).keys()) {
 			const value = compileGenerator(jsonShape(), seededRandom(seed))
@@ -5195,7 +5229,7 @@ describe('null / json compileGenerator', () => {
 		}
 	})
 
-	it('json generator is deterministic for a given seed', () => {
+	it('`jsonShape` generates deterministically for a given seed', () => {
 		expect(compileGenerator(jsonShape(), seededRandom(99))).toEqual(
 			compileGenerator(jsonShape(), seededRandom(99)),
 		)
@@ -5472,7 +5506,7 @@ describe('compileGenerator', () => {
 		expect(errors.every((error) => !Object.hasOwn(error, 'cause'))).toBe(true)
 	})
 
-	it('does not retrieve the mutable string iterator through generator entries', () => {
+	it('never retrieves the mutable string iterator through generator entries', () => {
 		const calls: string[] = []
 		const sample = Symbol('sample')
 		const contract = createContract(numberShape())
@@ -5504,7 +5538,7 @@ describe('compileGenerator', () => {
 		expect(calls).toEqual([])
 	})
 
-	it('does not retrieve a throwing string-slice getter through generator entries', () => {
+	it('never retrieves a throwing string-slice getter through generator entries', () => {
 		const getters = new ObservationCounter()
 		const reason = Object.freeze({ source: 'string slice' })
 		const sample = Symbol('sample')
@@ -5538,7 +5572,7 @@ describe('compileGenerator', () => {
 		expect(getters.value).toBe(0)
 	})
 
-	it('does not call a hostile string-slice replacement through generator entries', () => {
+	it('never calls a hostile string-slice replacement through generator entries', () => {
 		const getters = new ObservationCounter()
 		const calls = new ObservationCounter()
 		const sample = Symbol('sample')
@@ -5636,7 +5670,7 @@ describe('compileGenerator', () => {
 		)
 	})
 
-	it('an open recordShape generates at least one synthetic entry and passes its own guard', () => {
+	it('generates at least one synthetic entry for an open recordShape and passes its own guard', () => {
 		const shape = recordShape(integerShape())
 		const guard = compileGuard(shape)
 		for (const seed of Array.from({ length: 20 }).keys()) {
@@ -5935,7 +5969,7 @@ describe('compiled artifacts answer through unredirectable dispatch', () => {
 		expect(answers).toEqual({ member: true, stranger: false })
 	})
 
-	it('compileGuard still rejects an extra and a missing key while Set.prototype.has answers true', () => {
+	it('`compileGuard` still rejects an extra and a missing key while Set.prototype.has answers true', () => {
 		const guard = compileGuard(shape)
 		const answers = replaceIntrinsic(Set.prototype, 'has', acceptRecognition, () => ({
 			exact: guard({ name: 'Ada' }),
@@ -5946,7 +5980,7 @@ describe('compiled artifacts answer through unredirectable dispatch', () => {
 		expect(answers).toEqual({ exact: true, extra: false, missing: false })
 	})
 
-	it('compileParser still refuses a missing required key while Set.prototype.has answers true', () => {
+	it('`compileParser` still refuses a missing required key while Set.prototype.has answers true', () => {
 		const parse = compileParser(shape)
 		const answers = replaceIntrinsic(Set.prototype, 'has', acceptRecognition, () => ({
 			complete: parse({ name: 'Ada' }),
@@ -5956,7 +5990,7 @@ describe('compiled artifacts answer through unredirectable dispatch', () => {
 		expect(answers).toEqual({ complete: { name: 'Ada' }, missing: undefined })
 	})
 
-	it('compileReporter and compileAuditor still fault a missing key while Set.prototype.has answers true', () => {
+	it('still faults a missing key in compileReporter and compileAuditor while Set.prototype.has answers true', () => {
 		const answers = replaceIntrinsic(Set.prototype, 'has', acceptRecognition, () => ({
 			reported: compileReporter(shape, {}),
 			audited: compileAuditor(shape, {}),
@@ -5966,7 +6000,7 @@ describe('compiled artifacts answer through unredirectable dispatch', () => {
 		expect(answers.audited).toEqual([{ reason: 'missing', path: ['name'], expected: 'string' }])
 	})
 
-	it('compileGenerator publishes a coded refusal while Date.now throws', () => {
+	it('`compileGenerator` publishes a coded refusal while Date.now throws', () => {
 		// The fifth shape in its purest form: `random = seededRandom(Date.now())`
 		// was a DEFAULT PARAMETER, evaluated in the function environment before the
 		// first statement of the body, so no at-the-door boundary could reach it at
@@ -5981,7 +6015,7 @@ describe('compiled artifacts answer through unredirectable dispatch', () => {
 		expect(typeof (outcome.success ? outcome.value : undefined)).toBe('string')
 	})
 
-	it('contract.generate publishes a coded refusal while Date.now throws', () => {
+	it('`contract.generate` publishes a coded refusal while Date.now throws', () => {
 		const sentinel = Object.freeze({ stage: 'date' })
 		const thrower = throwSentinel(sentinel)
 		const contract = createContract(stringShape())
@@ -5991,7 +6025,7 @@ describe('compiled artifacts answer through unredirectable dispatch', () => {
 		expect(typeof (outcome.success ? outcome.value : undefined)).toBe('string')
 	})
 
-	it('compileGenerator publishes a coded refusal while globalThis.Date is foreign', () => {
+	it('`compileGenerator` publishes a coded refusal while globalThis.Date is foreign', () => {
 		const outcome = replaceIntrinsic(
 			globalThis,
 			'Date',
@@ -6002,7 +6036,7 @@ describe('compiled artifacts answer through unredirectable dispatch', () => {
 		expect(outcome.success).toBe(true)
 	})
 
-	it('compileSchema publishes its own union while Array.prototype.map lies', () => {
+	it('`compileSchema` publishes its own union while Array.prototype.map lies', () => {
 		// `Array.prototype.map = () => ['INJECTED']` made this door SUCCEED and
 		// answer `{"anyOf":["INJECTED"]}` — the caller's content inside the
 		// package's own published schema.
@@ -6016,7 +6050,7 @@ describe('compiled artifacts answer through unredirectable dispatch', () => {
 		expect(published).toEqual({ anyOf: [{ type: 'string' }, { type: 'integer' }] })
 	})
 
-	it('compileReporter publishes a marker-free diagnostic path while the array iterator injects', () => {
+	it('`compileReporter` publishes a marker-free diagnostic path while the array iterator injects', () => {
 		const outcomes = replaceIntrinsic(Array.prototype, Symbol.iterator, injectMarker, () => ({
 			reported: attempt(() => compileReporter(shape, { name: 1 })),
 			audited: attempt(() => compileAuditor(shape, { name: 1 })),
@@ -6024,10 +6058,11 @@ describe('compiled artifacts answer through unredirectable dispatch', () => {
 
 		expect(JSON.stringify(outcomes.reported)).not.toContain('INJECTED')
 		expect(JSON.stringify(outcomes.audited)).not.toContain('INJECTED')
-		for (const outcome of [outcomes.reported, outcomes.audited]) {
-			if (outcome.success) continue
+		for (const outcome of [outcomes.reported, outcomes.audited].filter(
+			(result) => !result.success,
+		)) {
 			expect(isContractError(outcome.error)).toBe(true)
-			if (!isContractError(outcome.error)) continue
+			if (!isContractError(outcome.error)) throw new Error('Expected ContractError')
 			expect(JSON.stringify(outcome.error.context)).not.toContain('INJECTED')
 		}
 	})

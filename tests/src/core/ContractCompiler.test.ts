@@ -471,24 +471,19 @@ describe('ContractCompiler', () => {
 				const audited = contract.audit(value).length === 0
 				const parsed = contract.parse(value) !== undefined
 				const explained = contract.explain(value).length === 0
-				if (accepted !== audited) disagreements[disagreements.length] = `is/audit ${shape.category}`
-				if (parsed !== explained) {
-					disagreements[disagreements.length] = `parse/explain ${shape.category}`
-				}
-				// The standalone doors must answer identically to the compiler's roots,
-				// since they are the same compiled artifacts reached another way.
-				if (compileGuard(shape)(value) !== accepted) {
-					disagreements[disagreements.length] = `door/is ${shape.category}`
-				}
-				if ((compileAuditor(shape, value).length === 0) !== audited) {
-					disagreements[disagreements.length] = `door/audit ${shape.category}`
-				}
-				if ((compileReporter(shape, value).length === 0) !== explained) {
-					disagreements[disagreements.length] = `door/explain ${shape.category}`
-				}
-				if ((compileParser(shape)(value) !== undefined) !== parsed) {
-					disagreements[disagreements.length] = `door/parse ${shape.category}`
-				}
+				const checks: ReadonlyArray<readonly [string, boolean]> = [
+					['is/audit', accepted === audited],
+					['parse/explain', parsed === explained],
+					// The standalone doors must answer identically to the compiler's roots,
+					// since they are the same compiled artifacts reached another way.
+					['door/is', compileGuard(shape)(value) === accepted],
+					['door/audit', (compileAuditor(shape, value).length === 0) === audited],
+					['door/explain', (compileReporter(shape, value).length === 0) === explained],
+					['door/parse', (compileParser(shape)(value) !== undefined) === parsed],
+				]
+				disagreements.push(
+					...checks.filter(([, agreed]) => !agreed).map(([door]) => `${door} ${shape.category}`),
+				)
 			}
 			expect(compileSchema(shape)).toEqual(compiler.schema)
 		}

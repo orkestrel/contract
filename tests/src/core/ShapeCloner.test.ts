@@ -145,7 +145,7 @@ describe('ShapeCloner', () => {
 		expect(Reflect.ownKeys(ShapeCloner.prototype)).toEqual(['constructor', 'clone'])
 	})
 
-	it('does not observe the retained source during construction', () => {
+	it('never observes the retained source during construction', () => {
 		const source = Proxy.revocable<ContractShape>({ category: 'string' }, {})
 		source.revoke()
 

@@ -69,7 +69,7 @@ await new GuideCommand({
 	const { DriftedMethods, readMembers, SMUGGLED_KEY, SmuggledMember } = await import('./setup.js')
 	const { describe, expect, it } = await import('vitest')
 
-	it('manifest lists at least one guide', () => {
+	it('lists at least one guide in the manifest', () => {
 		expect(report.input).toEqual([])
 		expect(rows.length).toBeGreaterThan(0)
 		expect(rows.map((row) => row.entry.spec)).toContain(GUIDE_SPEC)
@@ -94,80 +94,76 @@ await new GuideCommand({
 		expect(report.pitch).toEqual([])
 	})
 
-	for (const { entry, guide, source } of rows) {
-		describe(`${entry.concept}`, () => {
-			it('uses only listed fence languages', () => {
-				expect(report.fences.filter((finding) => finding.spec === entry.spec)).toEqual([])
-			})
-
-			it('extracts a non-empty documented surface', () => {
-				expect(guide.surface().length).toBeGreaterThan(0)
-			})
-			it('re-exports every direct declaration that is not named internal', () => {
-				const stranded = findMissingSymbols(source.exports(), source.surface())
-				expect(stranded.filter((key) => !INTERNAL.includes(key))).toEqual([])
-			})
-			it('names no symbol internal that the barrel already exports', () => {
-				const stranded = findMissingSymbols(source.exports(), source.surface())
-				expect(INTERNAL.filter((key) => !stranded.includes(key))).toEqual([])
-			})
-			it('re-exports only direct declarations', () => {
-				expect(findMissingSymbols(source.surface(), source.exports())).toEqual([])
-			})
-			it('documents every barrel export', () => {
-				expect(findMissingSymbols(source.surface(), guide.surface())).toEqual([])
-			})
-			it('documents only barrel exports', () => {
-				expect(findMissingSymbols(guide.surface(), source.surface())).toEqual([])
-			})
-
-			it('exposes no hidden module-scope declarations', () => {
-				expect(source.hidden().map(computeSymbolKey)).toEqual([])
-			})
-
-			it('documents a populated method group', () => {
-				expect(guide.methods().filter((group) => group.methods.length === 0)).toEqual([])
-			})
-
-			it('keeps behavioral interfaces and implementing classes in parity', () => {
-				expect(report.methods.filter((finding) => finding.spec === entry.spec)).toEqual([])
-			})
-
-			// The equality gate: a `Summary` cell against its export's description paragraph, a
-			// titled fence against the `@example` of that title. `findDrift` owns the comparison
-			// and names both sides; converge the two sides through the native entry, never by
-			// weakening this assertion. `findDrift` pairs an example only where a title is
-			// present on both sides, so an untitled `@example` block is outside this case. Each
-			// collected line is the spec, the key, and each side's text or `absent` — the same
-			// worklist the native entry prints, so a failure here is read the way that command's
-			// output is. Select source authority with `--to guide`, or guide authority with
-			// `--to source`.
-			it('keeps every compared summary and example equal to its source', () => {
-				expect(report.drift.filter((finding) => finding.spec === entry.spec)).toEqual([])
-			})
-
-			it('documents an example for every Surface function', () => {
-				expect(report.examples.functions.filter((finding) => finding.spec === entry.spec)).toEqual(
-					[],
-				)
-			})
-
-			it('documents an example for every method', () => {
-				expect(report.examples.methods.filter((finding) => finding.spec === entry.spec)).toEqual([])
-			})
-
-			it('imports only real exports in every ```ts fence', () => {
-				expect(report.imports.filter((finding) => finding.spec === entry.spec)).toEqual([])
-			})
-
-			it('resolves every relative link', () => {
-				expect(report.links.filter((finding) => finding.spec === entry.spec)).toEqual([])
-			})
-			it('links only to test files that exist', () => {
-				expect(report.tests.filter((finding) => finding.spec === entry.spec)).toEqual([])
-			})
+	describe.for(rows)('$entry.concept', ({ entry, guide, source }) => {
+		it('uses only listed fence languages', () => {
+			expect(report.fences.filter((finding) => finding.spec === entry.spec)).toEqual([])
 		})
-	}
+
+		it('extracts a non-empty documented surface', () => {
+			expect(guide.surface().length).toBeGreaterThan(0)
+		})
+		it('re-exports every direct declaration that is not named internal', () => {
+			const stranded = findMissingSymbols(source.exports(), source.surface())
+			expect(stranded.filter((key) => !INTERNAL.includes(key))).toEqual([])
+		})
+		it('names no symbol internal that the barrel already exports', () => {
+			const stranded = findMissingSymbols(source.exports(), source.surface())
+			expect(INTERNAL.filter((key) => !stranded.includes(key))).toEqual([])
+		})
+		it('re-exports only direct declarations', () => {
+			expect(findMissingSymbols(source.surface(), source.exports())).toEqual([])
+		})
+		it('documents every barrel export', () => {
+			expect(findMissingSymbols(source.surface(), guide.surface())).toEqual([])
+		})
+		it('documents only barrel exports', () => {
+			expect(findMissingSymbols(guide.surface(), source.surface())).toEqual([])
+		})
+
+		it('exposes no hidden module-scope declarations', () => {
+			expect(source.hidden().map(computeSymbolKey)).toEqual([])
+		})
+
+		it('documents a populated method group', () => {
+			expect(guide.methods().filter((group) => group.methods.length === 0)).toEqual([])
+		})
+
+		it('keeps behavioral interfaces and implementing classes in parity', () => {
+			expect(report.methods.filter((finding) => finding.spec === entry.spec)).toEqual([])
+		})
+
+		// The equality gate: a `Summary` cell against its export's description paragraph, a
+		// titled fence against the `@example` of that title. `findDrift` owns the comparison
+		// and names both sides; converge the two sides through the native entry, never by
+		// weakening this assertion. `findDrift` pairs an example only where a title is
+		// present on both sides, so an untitled `@example` block is outside this case. Each
+		// collected line is the spec, the key, and each side's text or `absent` — the same
+		// worklist the native entry prints, so a failure here is read the way that command's
+		// output is. Select source authority with `--to guide`, or guide authority with
+		// `--to source`.
+		it('keeps every compared summary and example equal to its source', () => {
+			expect(report.drift.filter((finding) => finding.spec === entry.spec)).toEqual([])
+		})
+
+		it('documents an example for every Surface function', () => {
+			expect(report.examples.functions.filter((finding) => finding.spec === entry.spec)).toEqual([])
+		})
+
+		it('documents an example for every method', () => {
+			expect(report.examples.methods.filter((finding) => finding.spec === entry.spec)).toEqual([])
+		})
+
+		it('imports only real exports in every ```ts fence', () => {
+			expect(report.imports.filter((finding) => finding.spec === entry.spec)).toEqual([])
+		})
+
+		it('resolves every relative link', () => {
+			expect(report.links.filter((finding) => finding.spec === entry.spec)).toEqual([])
+		})
+		it('links only to test files that exist', () => {
+			expect(report.tests.filter((finding) => finding.spec === entry.spec)).toEqual([])
+		})
+	})
 
 	// The RUNTIME half of the documentation contract. Everything above reflects
 	// source TEXT: the row source reads declarations, so a guide can agree with
@@ -196,34 +192,31 @@ await new GuideCommand({
 		it('enumerates every class the barrel publishes', () => {
 			// The per-class checks below are worth exactly as much as this list is
 			// complete: a new class nobody added here would be silently unchecked.
-			const published: string[] = []
-			for (const [name, value] of Object.entries(barrel)) {
-				if (typeof value === 'function' && /^[A-Z]/.test(name)) published.push(name)
-			}
+			const published = Object.entries(barrel)
+				.filter(([name, value]) => typeof value === 'function' && /^[A-Z]/.test(name))
+				.map(([name]) => name)
 			expect(published.sort()).toEqual(RUNTIME_CLASSES.map((entry) => entry.name).sort())
 		})
 
-		for (const entry of RUNTIME_CLASSES) {
-			describe(`${entry.name}`, () => {
-				it('carries exactly the methods its interface documents', () => {
-					expect(readMembers(entry.value.prototype).methods).toEqual(
-						documented.get(`${entry.name}Interface`) ?? [],
-					)
-				})
-
-				it('documents every accessor and puts no data on its prototype', () => {
-					const members = readMembers(entry.value.prototype)
-					expect(members.data).toEqual([])
-					for (const accessor of members.accessors) {
-						expect(guideText).toContain(`\`${accessor}\``)
-					}
-				})
-
-				it('hides no prototype member behind a symbol key', () => {
-					expect(Object.getOwnPropertySymbols(entry.value.prototype)).toEqual([])
-				})
+		describe.for(RUNTIME_CLASSES)('$name', (entry) => {
+			it('carries exactly the methods its interface documents', () => {
+				expect(readMembers(entry.value.prototype).methods).toEqual(
+					documented.get(`${entry.name}Interface`) ?? [],
+				)
 			})
-		}
+
+			it('documents every accessor and puts no data on its prototype', () => {
+				const members = readMembers(entry.value.prototype)
+				expect(members.data).toEqual([])
+				for (const accessor of members.accessors) {
+					expect(guideText).toContain(`\`${accessor}\``)
+				}
+			})
+
+			it('hides no prototype member behind a symbol key', () => {
+				expect(Object.getOwnPropertySymbols(entry.value.prototype)).toEqual([])
+			})
+		})
 
 		it('reports a class that grew an undocumented method', () => {
 			// The controlled opposite, drawn from INSIDE the name-keyed population:
@@ -233,7 +226,7 @@ await new GuideCommand({
 			expect(documented.get('ShapeValidatorInterface')).toEqual(['validate'])
 		})
 
-		it('cannot see a symbol-keyed method by name, which is what the symbol check is for', () => {
+		it('never sees a symbol-keyed method by name, which is what the symbol check is for', () => {
 			// The control drawn from OUTSIDE that population. It establishes the
 			// membership rule's blind spot and that the separate own-symbol assertion
 			// is the thing that closes it — it establishes nothing about whether the

@@ -215,7 +215,7 @@ describe('SchemaShaper — type arrays', () => {
 		},
 	)
 
-	it('does not spend structural depth on a singleton type array', () => {
+	it('never spends structural depth on a singleton type array', () => {
 		const schema = Array.from({ length: INFER_DEPTH_LIMIT - 2 }).reduce<Record<string, unknown>>(
 			(node) => ({ type: 'array', items: node }),
 			{ type: ['array'], items: { type: 'string' } },

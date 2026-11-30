@@ -88,18 +88,18 @@ describe('cloneJSONValue', () => {
 		expect(clone).not.toBe(source)
 		expect(Object.isFrozen(clone)).toBe(true)
 		expect(Object.getPrototypeOf(clone)).toBeNull()
-		if (!isRecord(clone)) return
+		if (!isRecord(clone)) throw new Error('expected cloned record')
 
 		const nested: unknown = clone.nested
 		expect(Array.isArray(nested)).toBe(true)
-		if (!Array.isArray(nested)) return
+		if (!Array.isArray(nested)) throw new Error('expected cloned array')
 		expect(nested).not.toBe(source.nested)
 		expect(Object.getPrototypeOf(nested)).toBe(Array.prototype)
 		expect(Object.isFrozen(nested)).toBe(true)
 
 		const child: unknown = nested[0]
 		expect(isRecord(child)).toBe(true)
-		if (!isRecord(child)) return
+		if (!isRecord(child)) throw new Error('expected cloned child record')
 		expect(child).not.toBe(source.nested[0])
 		expect(Object.getPrototypeOf(child)).toBeNull()
 		expect(Object.isFrozen(child)).toBe(true)

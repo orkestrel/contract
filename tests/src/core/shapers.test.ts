@@ -456,7 +456,7 @@ describe('shape builders', () => {
 				result.outcome.success,
 				`${result.builder} accepted malformed argument ${result.position}`,
 			).toBe(false)
-			if (result.outcome.success) continue
+			if (result.outcome.success) throw new Error('Expected malformed argument to be refused')
 			expect(isContractError(result.outcome.error)).toBe(true)
 		}
 
@@ -753,7 +753,7 @@ describe('shape builders', () => {
 		expect(contract.is({ a: 'a' })).toBe(false)
 	})
 
-	it('integerShape rejects non-finite bounds like numberShape', () => {
+	it('`integerShape` rejects non-finite bounds like `numberShape`', () => {
 		for (const bound of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
 			const error = captureContractError(() => integerShape({ min: bound }))
 			expect(error.code).toBe('bound')
@@ -875,7 +875,7 @@ describe('shape builders', () => {
 		}
 	})
 
-	it('stringShape carries length / pattern / description', () => {
+	it('`stringShape` carries length / pattern / description', () => {
 		expect(stringShape()).toMatchObject({ category: 'string' })
 		const pattern = /^a+$/
 		expect(stringShape({ min: 1, max: 8, pattern, description: 'name' })).toMatchObject({
@@ -887,27 +887,27 @@ describe('shape builders', () => {
 		})
 	})
 
-	it('numberShape and integerShape set the integer flag appropriately', () => {
+	it('sets the integer flag appropriately across `numberShape` and `integerShape`', () => {
 		expect(numberShape({ min: 0, max: 10 })).toMatchObject({ category: 'number', min: 0, max: 10 })
 		expect(numberShape().integer).toBeUndefined()
 		expect(integerShape({ min: 0 })).toMatchObject({ category: 'number', integer: true, min: 0 })
 	})
 
-	it('booleanShape carries its description', () => {
+	it('`booleanShape` carries its description', () => {
 		expect(booleanShape({ description: 'flag' })).toMatchObject({
 			category: 'boolean',
 			description: 'flag',
 		})
 	})
 
-	it('literalShape preserves the value tuple', () => {
+	it('`literalShape` preserves the value tuple', () => {
 		expect(literalShape(['admin', 'guest'])).toMatchObject({
 			category: 'literal',
 			values: ['admin', 'guest'],
 		})
 	})
 
-	it('literalShape copies primitive values before freezing them', () => {
+	it('`literalShape` copies primitive values before freezing them', () => {
 		const values: LiteralValue[] = ['stable', 1, true]
 		const shape = literalShape(values)
 
@@ -918,7 +918,7 @@ describe('shape builders', () => {
 		expect(Object.isFrozen(values)).toBe(false)
 	})
 
-	it('literalShape validates and publishes the same indexed population', () => {
+	it('`literalShape` validates and publishes the same indexed population', () => {
 		const values = ['indexed-a', 'indexed-b']
 		const substituted = ['iterated']
 		Object.defineProperty(values, Symbol.iterator, {
@@ -930,7 +930,7 @@ describe('shape builders', () => {
 		expect(Object.isFrozen(shape.values)).toBe(true)
 	})
 
-	it('literalShape refuses a sparse indexed population', () => {
+	it('`literalShape` refuses a sparse indexed population', () => {
 		const values: LiteralValue[] = []
 		values.length = 2
 		values[0] = 'present'
@@ -940,7 +940,7 @@ describe('shape builders', () => {
 		expect(error.message).toBe('validateShape: values must be a dense data array')
 	})
 
-	it('literalShape attaches the description via options', () => {
+	it('`literalShape` attaches the description via options', () => {
 		expect(literalShape(['admin', 'guest'], { description: 'the user role' })).toEqual({
 			category: 'literal',
 			values: ['admin', 'guest'],
@@ -948,21 +948,21 @@ describe('shape builders', () => {
 		})
 	})
 
-	it('arrayShape wraps an element shape with bounds', () => {
+	it('`arrayShape` wraps an element shape with bounds', () => {
 		const shape = arrayShape(stringShape(), { max: 3 })
 		expect(shape.category).toBe('array')
 		expect(shape.items).toMatchObject({ category: 'string' })
 		expect(shape.max).toBe(3)
 	})
 
-	it('objectShape carries properties + additionalProperties', () => {
+	it('`objectShape` carries properties + additionalProperties', () => {
 		const shape = objectShape({ name: stringShape() }, { additionalProperties: false })
 		expect(shape.category).toBe('object')
 		expect(shape.properties.name).toMatchObject({ category: 'string' })
 		expect(shape.additionalProperties).toBe(false)
 	})
 
-	it('recordShape is an open object validated by its value shape', () => {
+	it('`recordShape` builds an open object validated by its value shape', () => {
 		const shape = recordShape(numberShape())
 		expect(shape.category).toBe('object')
 		expect(shape.properties).toEqual({})
@@ -977,13 +977,13 @@ describe('shape builders', () => {
 		expect(error.context?.path).toEqual(['additionalProperties'])
 	})
 
-	it('unionShape / oneOfShape collect variants; only oneOf sets the mode', () => {
+	it('collects variants in `unionShape` / `oneOfShape`, setting mode only on `oneOfShape`', () => {
 		expect(unionShape(stringShape(), integerShape()).variants).toHaveLength(2)
 		expect(unionShape(stringShape()).mode).toBeUndefined()
 		expect(oneOfShape(stringShape(), booleanShape()).mode).toBe('oneOf')
 	})
 
-	it('optionalShape / nullableShape wrap an inner shape', () => {
+	it('wraps an inner shape in `optionalShape` / `nullableShape`', () => {
 		expect(optionalShape(stringShape())).toMatchObject({
 			category: 'optional',
 			inner: { category: 'string' },
@@ -994,14 +994,14 @@ describe('shape builders', () => {
 		})
 	})
 
-	it('rawShape embeds a schema fragment verbatim', () => {
+	it('`rawShape` embeds a schema fragment verbatim', () => {
 		expect(rawShape({ type: 'string', description: 'any' })).toEqual({
 			category: 'raw',
 			schema: { type: 'string', description: 'any' },
 		})
 	})
 
-	it('rawShape owns and freezes nested schema state against caller mutation', () => {
+	it('`rawShape` owns and freezes nested schema state against caller mutation', () => {
 		const child = { type: 'string', description: 'before' } satisfies JSONSchema
 		const properties: Record<string, JSONSchema> = { value: child }
 		const schema = { type: 'object', properties } satisfies JSONSchema
@@ -1080,7 +1080,7 @@ describe('shape builders', () => {
 		expect(hostileError.message).toBe('cloneSchema: property access failed')
 	})
 
-	it('nullShape returns a bare null shape and threads its description', () => {
+	it('`nullShape` returns a bare null shape and threads its description', () => {
 		expect(nullShape()).toEqual({ category: 'null' })
 		expect(nullShape({ description: 'nothing' })).toEqual({
 			category: 'null',
@@ -1088,7 +1088,7 @@ describe('shape builders', () => {
 		})
 	})
 
-	it('jsonShape returns a bare json shape and threads its description', () => {
+	it('`jsonShape` returns a bare json shape and threads its description', () => {
 		expect(jsonShape()).toEqual({ category: 'json' })
 		expect(jsonShape({ description: 'any JSON value' })).toEqual({
 			category: 'json',
@@ -1168,7 +1168,7 @@ describe('Infer', () => {
 		expectTypeOf<Infer<typeof rec>>().toEqualTypeOf<Readonly<Record<string, number>>>()
 	})
 
-	it('mixed shape keeps named props at their declared types and infers extras as unknown', () => {
+	it('keeps named props at their declared types and infers extras as unknown for a mixed shape', () => {
 		const mixed = objectShape({ id: stringShape() }, { additionalProperties: numberShape() })
 		const v: Infer<typeof mixed> = { id: 'x', extra: 42 }
 		const id: string = v.id
@@ -1178,13 +1178,13 @@ describe('Infer', () => {
 		expectTypeOf(v.extra).toEqualTypeOf<unknown>()
 	})
 
-	it('additionalProperties: true widens to an open unknown index', () => {
+	it('`additionalProperties: true` widens to an open unknown index', () => {
 		const o = objectShape({ id: stringShape() }, { additionalProperties: true })
 		const v: Infer<typeof o> = { id: 'x', whatever: 42 }
 		expect(v.id).toBe('x')
 	})
 
-	it('objectShape({}) infers a closed empty object, not unknown', () => {
+	it('`objectShape({})` infers a closed empty object, not unknown', () => {
 		const empty = objectShape({})
 		const value: Infer<typeof empty> = {}
 		expect(value).toEqual({})
@@ -1478,16 +1478,20 @@ describe('schemaToShape — round-trip law: compileGuard(schemaToShape(valueToSc
 	// the corpus) so a NEW dishonesty cannot hide behind them — each one is a
 	// documented, deliberate limit of the inference direction, not an oversight.
 	it('accepts every readable SOUNDNESS_SAMPLE member except the documented limits', () => {
-		const rejected: unknown[] = []
-		const refused: string[] = []
-		for (const value of SOUNDNESS_SAMPLE) {
-			const outcome = attempt(() => valueToSchema(value))
-			if (!outcome.success) {
-				refused.push(isContractError(outcome.error) ? outcome.error.message : 'raw')
-				continue
-			}
-			if (!compileGuard(schemaToShape(outcome.value))(value)) rejected.push(value)
-		}
+		const outcomes = SOUNDNESS_SAMPLE.map((value) => ({
+			value,
+			outcome: attempt(() => valueToSchema(value)),
+		}))
+		const refused = outcomes.flatMap((entry) =>
+			entry.outcome.success
+				? []
+				: [isContractError(entry.outcome.error) ? entry.outcome.error.message : 'raw'],
+		)
+		const rejected = outcomes.flatMap((entry) =>
+			entry.outcome.success && !compileGuard(schemaToShape(entry.outcome.value))(entry.value)
+				? [entry.value]
+				: [],
+		)
 		// In corpus order: `undefined` is absence, not a value — no compiled guard
 		// accepts it (`rawShape` reserves it as the parser failure sentinel); and a
 		// `Date`'s inferred schema describes its JSON SERIALIZATION, never the
@@ -1508,16 +1512,20 @@ describe('schemaToShape — round-trip law: compileGuard(schemaToShape(valueToSc
 	})
 
 	it('accepts every readable SOUNDNESS_SAMPLE member for a samples-derived guard', () => {
-		const rejected: unknown[] = []
-		const refused: string[] = []
-		for (const value of SOUNDNESS_SAMPLE) {
-			const outcome = attempt(() => samplesToSchema([value]))
-			if (!outcome.success) {
-				refused.push(isContractError(outcome.error) ? outcome.error.message : 'raw')
-				continue
-			}
-			if (!compileGuard(schemaToShape(outcome.value))(value)) rejected.push(value)
-		}
+		const outcomes = SOUNDNESS_SAMPLE.map((value) => ({
+			value,
+			outcome: attempt(() => samplesToSchema([value])),
+		}))
+		const refused = outcomes.flatMap((entry) =>
+			entry.outcome.success
+				? []
+				: [isContractError(entry.outcome.error) ? entry.outcome.error.message : 'raw'],
+		)
+		const rejected = outcomes.flatMap((entry) =>
+			entry.outcome.success && !compileGuard(schemaToShape(entry.outcome.value))(entry.value)
+				? [entry.value]
+				: [],
+		)
 		expect(rejected).toHaveLength(2)
 		expect(rejected[0]).toBeUndefined()
 		expect(rejected[1]).toBeInstanceOf(Date)
@@ -1529,7 +1537,7 @@ describe('schemaToShape — round-trip law: compileGuard(schemaToShape(valueToSc
 })
 
 describe('hand-authored shapes keep their strict semantics — only inference widens', () => {
-	it('a user-declared numberShape still rejects NaN and ±Infinity', () => {
+	it('`numberShape` still rejects NaN and ±Infinity when user-declared', () => {
 		const guard = compileGuard(numberShape())
 		expect(guard(1.5)).toBe(true)
 		expect(guard(Number.NaN)).toBe(false)
@@ -1537,7 +1545,7 @@ describe('hand-authored shapes keep their strict semantics — only inference wi
 		expect(guard(Number.NEGATIVE_INFINITY)).toBe(false)
 	})
 
-	it('a user-declared jsonShape still rejects non-JSON values', () => {
+	it('`jsonShape` still rejects non-JSON values when user-declared', () => {
 		const guard = compileGuard(jsonShape())
 		expect(guard({ a: [1, 'x', null] })).toBe(true)
 		expect(guard(new Map())).toBe(false)
@@ -1568,28 +1576,28 @@ describe('schemaToShape — keyword semantics', () => {
 		expect(schemaToShape({ type: 'null' })).toMatchObject({ category: 'null' })
 	})
 
-	it('enum maps to a literal shape that accepts listed values and rejects others', () => {
+	it('`enum` maps to a literal shape that accepts listed values and rejects others', () => {
 		const guard = compileGuard(schemaToShape({ enum: ['admin', 'guest'] }))
 		expect(guard('admin')).toBe(true)
 		expect(guard('guest')).toBe(true)
 		expect(guard('owner')).toBe(false)
 	})
 
-	it('anyOf compiles to a union accepting any matching variant', () => {
+	it('`anyOf` compiles to a union accepting any matching variant', () => {
 		const guard = compileGuard(schemaToShape({ anyOf: [{ type: 'string' }, { type: 'integer' }] }))
 		expect(guard('x')).toBe(true)
 		expect(guard(5)).toBe(true)
 		expect(guard(true)).toBe(false)
 	})
 
-	it('oneOf compiles to a union accepting a value matching two-or-more variants', () => {
+	it('`oneOf` compiles to a union accepting a value matching two-or-more variants', () => {
 		const guard = compileGuard(schemaToShape({ oneOf: [{ type: 'number' }, { type: 'integer' }] }))
 		expect(guard(3.5)).toBe(true) // matches number only
 		expect(guard(3)).toBe(true) // matches both, and a lenient conversion never narrows
 		expect(guard('x')).toBe(false) // matches neither
 	})
 
-	it('required keys are mandatory; unlisted keys become optional', () => {
+	it('requires listed `required` keys and leaves unlisted keys optional', () => {
 		const schema: JSONSchema = {
 			type: 'object',
 			properties: { id: { type: 'integer' }, name: { type: 'string' } },
@@ -1602,7 +1610,7 @@ describe('schemaToShape — keyword semantics', () => {
 		expect(guard({ name: 'Ada' })).toBe(false)
 	})
 
-	it('additionalProperties: false rejects extras', () => {
+	it('`additionalProperties: false` rejects extras', () => {
 		const schema: JSONSchema = {
 			type: 'object',
 			properties: { id: { type: 'integer' } },
@@ -1614,7 +1622,7 @@ describe('schemaToShape — keyword semantics', () => {
 		expect(guard({ id: 1, extra: 'x' })).toBe(false)
 	})
 
-	it('additionalProperties: true accepts extras', () => {
+	it('`additionalProperties: true` accepts extras', () => {
 		const schema: JSONSchema = {
 			type: 'object',
 			properties: { id: { type: 'integer' } },
@@ -1625,7 +1633,7 @@ describe('schemaToShape — keyword semantics', () => {
 		expect(guard({ id: 1, extra: 'x' })).toBe(true)
 	})
 
-	it('absent additionalProperties accepts extras (open by JSON Schema default)', () => {
+	it('accepts extras when `additionalProperties` is absent (open by JSON Schema default)', () => {
 		const schema: JSONSchema = {
 			type: 'object',
 			properties: { id: { type: 'integer' } },
@@ -1635,7 +1643,7 @@ describe('schemaToShape — keyword semantics', () => {
 		expect(guard({ id: 1, extra: 'x' })).toBe(true)
 	})
 
-	it('record-valued additionalProperties validates extras against that shape', () => {
+	it('validates extras against record-valued `additionalProperties`', () => {
 		const schema: JSONSchema = {
 			type: 'object',
 			properties: { id: { type: 'integer' } },
@@ -1740,7 +1748,7 @@ describe('schemaToShape — keyword semantics', () => {
 		expect(unbounded([])).toBe(true)
 	})
 
-	it('numberShape accepts integer values (integer is a subset of number)', () => {
+	it('`numberShape` accepts integer values (integer is a subset of number)', () => {
 		const guard = compileGuard(schemaToShape({ type: 'number' }))
 		expect(guard(42)).toBe(true)
 		expect(guard(3.5)).toBe(true)
@@ -1748,12 +1756,12 @@ describe('schemaToShape — keyword semantics', () => {
 })
 
 describe('schemaToShape — format and pattern are never asserted', () => {
-	it('a format keyword never narrows validation', () => {
+	it('never narrows validation for a `format` keyword', () => {
 		const guard = compileGuard(schemaToShape({ type: 'string', format: 'email' }))
 		expect(guard('not an email at all')).toBe(true)
 	})
 
-	it('a pattern keyword is ignored and never compiled into a RegExp (instant, any string accepted)', () => {
+	it('ignores a `pattern` keyword without compiling a RegExp (instant, any string accepted)', () => {
 		// A classic ReDoS-shaped pattern — if this were ever compiled, a hostile
 		// input would hang the process. Construction and validation must be instant.
 		const start = performance.now()
@@ -1764,7 +1772,7 @@ describe('schemaToShape — format and pattern are never asserted', () => {
 })
 
 describe('schemaToShape — hostile schema triad', () => {
-	it('does not stack-overflow or throw on a cyclic schema graph (self-referential properties)', () => {
+	it('terminates without throwing on a cyclic schema graph (self-referential properties)', () => {
 		// JSON.parse returns an untyped structure; mutate it before pinning the
 		// declared type to JSONSchema — no type assertion needed, as
 		// `AGENTS.md` § Non-negotiable rules requires.
@@ -1774,7 +1782,7 @@ describe('schemaToShape — hostile schema triad', () => {
 		expect(() => createContract(schemaToShape(schema))).not.toThrow()
 	})
 
-	it('does not stack-overflow or throw on a cyclic schema graph (self-referential items)', () => {
+	it('terminates without throwing on a cyclic schema graph (self-referential items)', () => {
 		const raw = JSON.parse('{"type":"array"}')
 		raw.items = raw
 		const schema: JSONSchema = raw
@@ -1835,7 +1843,7 @@ describe('schemaToShape — hostile schema triad', () => {
 		expect(error.context).toEqual({ shape: 'schema' })
 	})
 
-	it('handles structurally-junk schemas arriving via JSON.parse of hostile text', () => {
+	it('tolerates structurally-junk schemas arriving via JSON.parse of hostile text', () => {
 		const schema: JSONSchema = JSON.parse('{"type":123,"enum":"not an array","properties":"nope"}')
 		expect(() => createContract(schemaToShape(schema))).not.toThrow()
 	})
@@ -1856,7 +1864,7 @@ describe('schemaToShape — hostile validated values', () => {
 		expect(Object.prototype.hasOwnProperty.call({}, 'polluted')).toBe(false)
 	})
 
-	it('parse returns undefined, never throws, for a throwing-getter value', () => {
+	it('`parse` returns undefined, never throws, for a throwing-getter value', () => {
 		const contract = createContract(
 			schemaToShape({
 				type: 'object',
@@ -3152,7 +3160,7 @@ describe('option doors — an unread key', () => {
 	})
 
 	it.each(Object.keys(OPTION_DOORS))(
-		'%s refuses an own enumerable key it does not read',
+		'`%s` refuses an own enumerable key it does not read',
 		(name) => {
 			const door = OPTION_DOORS[name]
 			if (door === undefined) throw new Error(`No option door is declared for ${name}`)
@@ -3171,7 +3179,7 @@ describe('option doors — an unread key', () => {
 		},
 	)
 
-	it.each(Object.keys(OPTION_DOORS))('%s reads every key its options type declares', (name) => {
+	it.each(Object.keys(OPTION_DOORS))('`%s` reads every key its options type declares', (name) => {
 		const door = OPTION_DOORS[name]
 		if (door === undefined) throw new Error(`No option door is declared for ${name}`)
 
@@ -3184,7 +3192,7 @@ describe('option doors — an unread key', () => {
 	})
 
 	it.each(Object.keys(OPTION_DOORS))(
-		'%s builds past an inherited, a symbol, and a non-enumerable key',
+		'`%s` builds past an inherited, a symbol, and a non-enumerable key',
 		(name) => {
 			const plain = callOptionDoor(name, {})
 			const hidden = Object.defineProperty({}, 'nickname', { value: 'Ada', enumerable: false })

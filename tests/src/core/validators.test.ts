@@ -212,7 +212,8 @@ describe('primitive validators', () => {
 		]
 		for (const value of values) {
 			expect(isLiteralValue(value)).toBe(true)
-			if (isLiteralValue(value)) expectTypeOf(value).toEqualTypeOf<LiteralValue>()
+			if (!isLiteralValue(value)) throw new Error('Expected literal value')
+			expectTypeOf(value).toEqualTypeOf<LiteralValue>()
 		}
 		for (const value of [null, undefined, 1n, Symbol('literal'), readNumber, [], {}]) {
 			expect(isLiteralValue(value)).toBe(false)
@@ -369,35 +370,35 @@ describe('collection and typed-array validators', () => {
 	})
 
 	describe('isObject — non-null object discrimination', () => {
-		it('a plain object → true', () => {
+		it('accepts a plain object', () => {
 			expect(isObject({})).toBe(true)
 			expect(isObject({ a: 1 })).toBe(true)
 		})
 
-		it('an array → true', () => {
+		it('accepts an array', () => {
 			expect(isObject([])).toBe(true)
 			expect(isObject([1, 2, 3])).toBe(true)
 		})
 
-		it('a class instance → true', () => {
+		it('accepts a class instance', () => {
 			class Example {
 				readonly member = 'value'
 			}
 			expect(isObject(new Example())).toBe(true)
 		})
 
-		it('a Map / Set / Date / RegExp instance → true', () => {
+		it('accepts a Map / Set / Date / RegExp instance', () => {
 			expect(isObject(new Map())).toBe(true)
 			expect(isObject(new Set())).toBe(true)
 			expect(isObject(new Date())).toBe(true)
 			expect(isObject(/x/)).toBe(true)
 		})
 
-		it('an object with a null prototype → true', () => {
+		it('accepts an object with a null prototype', () => {
 			expect(isObject(Object.create(null))).toBe(true)
 		})
 
-		it('null → false (the classic typeof null === "object" trap)', () => {
+		it('rejects null (the classic typeof null === "object" trap)', () => {
 			expect(isObject(null)).toBe(false)
 		})
 
@@ -411,7 +412,7 @@ describe('collection and typed-array validators', () => {
 			expect(isObject(10n)).toBe(false)
 		})
 
-		it('a function → false (typeof is "function", not "object")', () => {
+		it('rejects a function (typeof is "function", not "object")', () => {
 			expect(isObject(() => undefined)).toBe(false)
 			expect(
 				isObject(
@@ -530,7 +531,7 @@ describe('emptiness validators', () => {
 		expect(isEmptyObject(Object.create(null))).toBe(true)
 	})
 
-	it('isEmptyString is exact-empty — whitespace-only strings are NOT empty', () => {
+	it('`isEmptyString` treats only zero-length strings as empty, rejecting whitespace', () => {
 		// Regression: isEmptyString previously used `.trim().length === 0`, which
 		// classified '  ' as empty and directly contradicted isNonEmptyString
 		// (which uses raw `.length > 0` and correctly calls '  ' non-empty). The
@@ -544,28 +545,28 @@ describe('emptiness validators', () => {
 	})
 
 	describe('emptiness pairs are disjoint and exhaustive', () => {
-		it('string pair', () => {
+		it('separates empty from non-empty strings', () => {
 			const values = ['', 'value', '  ', 'a', ' ']
 			for (const value of values) {
 				expect(isEmptyString(value)).toBe(!isNonEmptyString(value))
 			}
 		})
 
-		it('array pair', () => {
+		it('separates empty from non-empty arrays', () => {
 			const values: readonly unknown[][] = [[], [1], [undefined], [1, 2, 3]]
 			for (const value of values) {
 				expect(isEmptyArray(value)).toBe(!isNonEmptyArray(value))
 			}
 		})
 
-		it('object pair', () => {
+		it('separates empty from non-empty objects', () => {
 			const values: unknown[] = [{}, { a: 1 }, Object.create(null), { [Symbol('s')]: 1 }]
 			for (const value of values) {
 				expect(isEmptyObject(value)).toBe(!isNonEmptyObject(value))
 			}
 		})
 
-		it('map pair', () => {
+		it('separates empty from non-empty maps', () => {
 			const values = [
 				new Map(),
 				new Map([['a', 1]]),
@@ -579,14 +580,14 @@ describe('emptiness validators', () => {
 			}
 		})
 
-		it('set pair', () => {
+		it('separates empty from non-empty sets', () => {
 			const values = [new Set(), new Set([1]), new Set([1, 2])]
 			for (const value of values) {
 				expect(isEmptySet(value)).toBe(!isNonEmptySet(value))
 			}
 		})
 
-		it('non-applicable types both report false (not a boolean partition outside their domain)', () => {
+		it('reports false for both guards on non-applicable types', () => {
 			expect(isEmptyString(42)).toBe(false)
 			expect(isNonEmptyString(42)).toBe(false)
 			expect(isEmptyArray({})).toBe(false)
@@ -602,7 +603,7 @@ describe('emptiness validators', () => {
 })
 
 describe('reflective guards contain hostile getter/Proxy throws', () => {
-	it('isPromiseLike returns false, never throws, on a throwing then getter', () => {
+	it('`isPromiseLike` returns false, never throws, on a throwing then getter', () => {
 		const hostile: unknown = Object.freeze({
 			get then() {
 				throw new Error('boom')
@@ -612,7 +613,7 @@ describe('reflective guards contain hostile getter/Proxy throws', () => {
 		expect(isPromiseLike(hostile)).toBe(false)
 	})
 
-	it('isPromiseLike returns false, never throws, on throwing catch/finally getters', () => {
+	it('`isPromiseLike` returns false, never throws, on throwing catch/finally getters', () => {
 		const hostileCatch: unknown = Object.freeze({
 			then() {
 				return undefined
@@ -639,7 +640,7 @@ describe('reflective guards contain hostile getter/Proxy throws', () => {
 		expect(isPromiseLike(hostileFinally)).toBe(false)
 	})
 
-	it('isIterable returns false, never throws, on a throwing Symbol.iterator getter', () => {
+	it('`isIterable` returns false, never throws, on a throwing Symbol.iterator getter', () => {
 		const hostile: unknown = Object.freeze({
 			get [Symbol.iterator]() {
 				throw new Error('boom')
@@ -649,7 +650,7 @@ describe('reflective guards contain hostile getter/Proxy throws', () => {
 		expect(isIterable(hostile)).toBe(false)
 	})
 
-	it('isAsyncIterable returns false, never throws, on a throwing Symbol.asyncIterator getter', () => {
+	it('`isAsyncIterable` returns false, never throws, on a throwing Symbol.asyncIterator getter', () => {
 		const hostile: unknown = Object.freeze({
 			get [Symbol.asyncIterator]() {
 				throw new Error('boom')
@@ -659,7 +660,7 @@ describe('reflective guards contain hostile getter/Proxy throws', () => {
 		expect(isAsyncIterable(hostile)).toBe(false)
 	})
 
-	it('isJSONValue returns false, never throws, on a throwing property getter', () => {
+	it('`isJSONValue` returns false, never throws, on a throwing property getter', () => {
 		const hostile: unknown = Object.freeze({
 			get a() {
 				throw new Error('boom')
@@ -669,7 +670,7 @@ describe('reflective guards contain hostile getter/Proxy throws', () => {
 		expect(isJSONValue(hostile)).toBe(false)
 	})
 
-	it('isJSONValue returns false, never throws, on a throwing getter nested inside an array', () => {
+	it('`isJSONValue` returns false, never throws, on a throwing getter nested inside an array', () => {
 		const hostile: unknown = Object.freeze([
 			1,
 			{
@@ -682,7 +683,7 @@ describe('reflective guards contain hostile getter/Proxy throws', () => {
 		expect(isJSONValue(hostile)).toBe(false)
 	})
 
-	it('a revoked Proxy never throws — isRecord, isJSONValue, isObject all return false', () => {
+	it('contains a revoked Proxy without throwing across `isRecord`, `isJSONValue`, and `isObject`', () => {
 		const { proxy, revoke } = Proxy.revocable({}, {})
 		revoke()
 		expect(() => isRecord(proxy)).not.toThrow()
@@ -696,7 +697,7 @@ describe('reflective guards contain hostile getter/Proxy throws', () => {
 		expect(isObject(proxy)).toBe(true)
 	})
 
-	it('a revoked Proxy inside a JSON structure is caught by isJSONValue', () => {
+	it('`isJSONValue` catches a revoked Proxy inside a JSON structure', () => {
 		const { proxy, revoke } = Proxy.revocable({}, {})
 		revoke()
 		expect(() => isJSONValue({ nested: proxy })).not.toThrow()
@@ -705,7 +706,7 @@ describe('reflective guards contain hostile getter/Proxy throws', () => {
 })
 
 describe('instanceof-family guards are total against hostile Proxy input', () => {
-	it('a revoked Proxy never throws — isDate, isMap, isPromise, a typed-array guard, isEmptyMap', () => {
+	it('never throws on a revoked Proxy across instanceof-family guards', () => {
 		const { proxy, revoke } = Proxy.revocable({}, {})
 		revoke()
 		expect(() => isDate(proxy)).not.toThrow()
@@ -720,7 +721,7 @@ describe('instanceof-family guards are total against hostile Proxy input', () =>
 		expect(isEmptyMap(proxy)).toBe(false)
 	})
 
-	it('isInstance is total against a revoked Proxy and a getPrototypeOf-throwing Proxy', () => {
+	it('`isInstance` returns false against a revoked Proxy and a getPrototypeOf-throwing Proxy', () => {
 		const { proxy: revoked, revoke } = Proxy.revocable({}, {})
 		revoke()
 		expect(() => isInstance(revoked, Date)).not.toThrow()
@@ -744,7 +745,8 @@ describe('isInstance narrowing', () => {
 	it('narrows unknown to Date', () => {
 		const value: unknown = new Date(0)
 		expect(isInstance(value, Date)).toBe(true)
-		if (isInstance(value, Date)) expectTypeOf(value).toEqualTypeOf<Date>()
+		if (!isInstance(value, Date)) throw new Error('Expected Date instance')
+		expectTypeOf(value).toEqualTypeOf<Date>()
 	})
 
 	it('narrows unknown to an abstract class', () => {
@@ -756,7 +758,8 @@ describe('isInstance narrowing', () => {
 		}
 		const value: unknown = new Square()
 		expect(isInstance(value, Shape)).toBe(true)
-		if (isInstance(value, Shape)) expectTypeOf(value).toEqualTypeOf<Shape>()
+		if (!isInstance(value, Shape)) throw new Error('Expected Shape instance')
+		expectTypeOf(value).toEqualTypeOf<Shape>()
 	})
 
 	it('narrows unknown to a class with required constructor arguments', () => {
@@ -768,16 +771,16 @@ describe('isInstance narrowing', () => {
 		}
 		const value: unknown = new Point(3)
 		expect(isInstance(value, Point)).toBe(true)
-		if (isInstance(value, Point)) expectTypeOf(value).toEqualTypeOf<Point>()
+		if (!isInstance(value, Point)) throw new Error('Expected Point instance')
+		expectTypeOf(value).toEqualTypeOf<Point>()
 	})
 
 	it('narrows unknown to the generic Map instance type', () => {
 		const value: unknown = new Map([['key', 1]])
 		expect(isInstance(value, Map)).toBe(true)
-		if (isInstance(value, Map)) {
-			expectTypeOf(value).toEqualTypeOf<InstanceType<MapConstructor>>()
-			expectTypeOf(value).toEqualTypeOf<Map<unknown, unknown>>()
-		}
+		if (!isInstance(value, Map)) throw new Error('Expected Map instance')
+		expectTypeOf(value).toEqualTypeOf<InstanceType<MapConstructor>>()
+		expectTypeOf(value).toEqualTypeOf<Map<unknown, unknown>>()
 	})
 
 	it('narrows a nullable base to its derived class and preserves the false branch', () => {
@@ -1058,7 +1061,7 @@ describe('function validators', () => {
 })
 
 describe('validator totality sweep', () => {
-	it('every exported is* guard returns a boolean for every hostile fixture', () => {
+	it('returns a boolean from every exported is* guard for every hostile fixture', () => {
 		const guards: ReadonlyArray<(value: unknown) => boolean> = [
 			isNull,
 			isUndefined,
@@ -1240,7 +1243,8 @@ describe('non-negative numeric guards', () => {
 		const values: readonly unknown[] = [0, 0.5, 1, Number.MAX_SAFE_INTEGER + 1]
 		for (const value of values) {
 			expect(isNonNegativeNumber(value)).toBe(true)
-			if (isNonNegativeNumber(value)) expectTypeOf(value).toEqualTypeOf<number>()
+			if (!isNonNegativeNumber(value)) throw new Error('Expected non-negative number')
+			expectTypeOf(value).toEqualTypeOf<number>()
 		}
 
 		for (const value of [
@@ -1269,7 +1273,8 @@ describe('non-negative numeric guards', () => {
 	it('adds integer shape without imposing safe-integer policy', () => {
 		for (const value of [0, 1, Number.MAX_SAFE_INTEGER + 1]) {
 			expect(isNonNegativeInteger(value)).toBe(true)
-			if (isNonNegativeInteger(value)) expectTypeOf(value).toEqualTypeOf<number>()
+			if (!isNonNegativeInteger(value)) throw new Error('Expected non-negative integer')
+			expectTypeOf(value).toEqualTypeOf<number>()
 		}
 		for (const value of [-0, 0.5, -1, Number.NaN, Number.POSITIVE_INFINITY, '1', 1n]) {
 			expect(isNonNegativeInteger(value)).toBe(false)
@@ -1283,9 +1288,11 @@ describe('bounded JSON guards', () => {
 		const array: unknown = [1, 2, 3]
 
 		expect(isBoundedJSONValue(value)).toBe(true)
-		if (isBoundedJSONValue(value)) expectTypeOf(value).toEqualTypeOf<JSONValue>()
+		if (!isBoundedJSONValue(value)) throw new Error('Expected bounded JSON value')
+		expectTypeOf(value).toEqualTypeOf<JSONValue>()
 		expect(isBoundedJSONRecord(value)).toBe(true)
-		if (isBoundedJSONRecord(value)) expectTypeOf(value).toEqualTypeOf<JSONRecord>()
+		if (!isBoundedJSONRecord(value)) throw new Error('Expected bounded JSON record')
+		expectTypeOf(value).toEqualTypeOf<JSONRecord>()
 		expect(isBoundedJSONValue(array)).toBe(true)
 		expect(isBoundedJSONRecord(array)).toBe(false)
 	})

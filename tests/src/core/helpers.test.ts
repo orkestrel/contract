@@ -1343,28 +1343,29 @@ describe('isSuccess / isFailure', () => {
 	it('narrows both branches of a Result the declaration leaves un-narrowed', () => {
 		// Read from an array so the initializer cannot narrow the declared union.
 		const results: ReadonlyArray<Result<number, string>> = [success(1), failure('nope')]
-		const values: number[] = []
-		const errors: string[] = []
-
-		for (const result of results) {
-			if (isSuccess(result)) {
-				expectTypeOf(result).toEqualTypeOf<Success<number>>()
-				values.push(result.value)
-			} else {
-				expectTypeOf(result).toEqualTypeOf<Failure<string>>()
-				errors.push(result.error)
-			}
-			if (isFailure(result)) {
-				expectTypeOf(result).toEqualTypeOf<Failure<string>>()
-				errors.push(result.error)
-			} else {
-				expectTypeOf(result).toEqualTypeOf<Success<number>>()
-				values.push(result.value)
-			}
+		const [okForSuccess, errForSuccess] = results
+		const [okForFailure, errForFailure] = results
+		if (
+			okForSuccess === undefined ||
+			errForSuccess === undefined ||
+			okForFailure === undefined ||
+			errForFailure === undefined
+		) {
+			throw new Error('expected two results')
 		}
 
-		expect(values).toEqual([1, 1])
-		expect(errors).toEqual(['nope', 'nope'])
+		if (!isSuccess(okForSuccess)) throw new Error('expected success')
+		expectTypeOf(okForSuccess).toEqualTypeOf<Success<number>>()
+		if (isSuccess(errForSuccess)) throw new Error('expected failure')
+		expectTypeOf(errForSuccess).toEqualTypeOf<Failure<string>>()
+
+		if (!isFailure(errForFailure)) throw new Error('expected failure')
+		expectTypeOf(errForFailure).toEqualTypeOf<Failure<string>>()
+		if (isFailure(okForFailure)) throw new Error('expected success')
+		expectTypeOf(okForFailure).toEqualTypeOf<Success<number>>()
+
+		expect([okForSuccess.value, okForFailure.value]).toEqual([1, 1])
+		expect([errForSuccess.error, errForFailure.error]).toEqual(['nope', 'nope'])
 	})
 
 	it('reads the outcome attempt captures', () => {
@@ -1459,7 +1460,7 @@ describe('attempt', () => {
 			})
 
 			expect(outcome.success).toBe(false)
-			if (outcome.success) continue
+			if (outcome.success) throw new Error('expected failure')
 			expect(Object.hasOwn(outcome, 'error')).toBe(true)
 			expect(Object.is(outcome.error, reason)).toBe(true)
 		}
@@ -1479,7 +1480,7 @@ describe('attempt', () => {
 		}
 	})
 
-	it('does not invoke coercion hooks on a thrown value', () => {
+	it('never invokes coercion hooks on a thrown value', () => {
 		const primitive = new ObservationCounter()
 		const string = new ObservationCounter()
 		const value = new ObservationCounter()
@@ -1572,7 +1573,8 @@ describe('attempt', () => {
 		})
 
 		expect(outcome.success).toBe(false)
-		if (!outcome.success) expectTypeOf(outcome.error).toEqualTypeOf<unknown>()
+		if (outcome.success) throw new Error('expected failure')
+		expectTypeOf(outcome.error).toEqualTypeOf<unknown>()
 	})
 
 	it('lets captureContractError reject a revoked Proxy without inspecting it', () => {
@@ -1990,7 +1992,7 @@ describe('readArrayEntries', () => {
 		expect(Object.hasOwn(outcome.value.entries, 0)).toBe(false)
 	})
 
-	it('does not treat 4294967295 as an array index', () => {
+	it('never treats 4294967295 as an array index', () => {
 		const value: number[] = []
 		Object.defineProperty(value, '4294967295', { value: 'metadata', enumerable: true })
 		const snapshot = readArrayEntries(value)
@@ -2392,10 +2394,11 @@ describe('matchesRecordBrand', () => {
 		// accepted — zero of the twelve is a reason for refusal.
 		const members = Object.getOwnPropertyNames(Object.prototype)
 		const faithful = Object.create(null)
-		for (const member of members) {
+		for (const entry of members.flatMap((member) => {
 			const descriptor = Object.getOwnPropertyDescriptor(Object.prototype, member)
-			if (descriptor === undefined) continue
-			Object.defineProperty(faithful, member, descriptor)
+			return descriptor === undefined ? [] : [{ member, descriptor }]
+		})) {
+			Object.defineProperty(faithful, entry.member, entry.descriptor)
 		}
 
 		expect(members).toHaveLength(12)
@@ -2854,7 +2857,7 @@ describe('drawRandom', () => {
 		expect(Object.hasOwn(error, 'cause')).toBe(false)
 	})
 
-	it('does not retrieve the mutable primitive-string iterator for diagnostics', () => {
+	it('never retrieves the mutable primitive-string iterator for diagnostics', () => {
 		const calls: string[] = []
 		const sample = Symbol('sample')
 		const result = replaceStringIterator(
@@ -3106,7 +3109,7 @@ describe('matchesJSONDepth', () => {
 		expect(matchesJSONDepth({ deep: refused, shallow: shared })).toBe(false)
 	})
 
-	it('does not count an active back-edge as another level', () => {
+	it('never counts an active back-edge as another level', () => {
 		const shallow: unknown[] = []
 		shallow.push(shallow)
 		expect(matchesJSONDepth(shallow)).toBe(true)
@@ -3534,7 +3537,7 @@ describe('schemaToObject', () => {
 })
 
 describe('preview', () => {
-	it('does not retrieve a throwing mutable string-slice getter', () => {
+	it('never retrieves a throwing mutable string-slice getter', () => {
 		const getters = new ObservationCounter()
 		const reason = Object.freeze({ source: 'string slice' })
 		const sample = Symbol('sample')
@@ -3564,7 +3567,7 @@ describe('preview', () => {
 		expect(getters.value).toBe(0)
 	})
 
-	it('does not retrieve or call a hostile mutable string-slice replacement', () => {
+	it('never retrieves or calls a hostile mutable string-slice replacement', () => {
 		const getters = new ObservationCounter()
 		const calls = new ObservationCounter()
 		const sample = Symbol('sample')

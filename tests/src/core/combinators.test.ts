@@ -118,7 +118,7 @@ describe('element combinators', () => {
 		expect(pair(['a'])).toBe(false)
 	})
 
-	it('arrayOf admits an array that carries an own key other than an index or length', () => {
+	it('`arrayOf` admits an array that carries an own key other than an index or length', () => {
 		const strings = arrayOf(isString)
 		for (const value of [
 			Object.assign(['a'], { then: () => {} }),
@@ -130,13 +130,13 @@ describe('element combinators', () => {
 		}
 	})
 
-	it('arrayOf and tupleOf reject sparse arrays even when their guards allow undefined', () => {
+	it('rejects sparse arrays in arrayOf and tupleOf even when their guards allow undefined', () => {
 		const sparse = buildSparseArray()
 		expect(arrayOf(optionalOf(isString))(sparse)).toBe(false)
 		expect(tupleOf(optionalOf(isString), isString, optionalOf(isString))(sparse)).toBe(false)
 	})
 
-	it('arrayOf refuses split index membership and accepts the dense control', () => {
+	it('`arrayOf` refuses split index membership and accepts the dense control', () => {
 		const split = new Proxy([1, 2], {
 			ownKeys() {
 				return ['0', 'length']
@@ -151,7 +151,7 @@ describe('element combinators', () => {
 		expect(guard([1, 2])).toBe(true)
 	})
 
-	it('tupleOf derives hostile arity and entries from one dense own-index view', () => {
+	it('`tupleOf` derives hostile arity and entries from one dense own-index view', () => {
 		const value = new Proxy(['a', 1, true], {
 			get(target, key, receiver) {
 				return key === 'length' ? 1 : Reflect.get(target, key, receiver)
@@ -183,7 +183,7 @@ describe('literal and enum combinators', () => {
 		expect(color('GREEN')).toBe(false)
 	})
 
-	it('enumOf refuses an unreadable enumeration with a coded read error', () => {
+	it('`enumOf` refuses an unreadable enumeration with a coded read error', () => {
 		const enumeration = new Proxy(
 			{ a: 1 },
 			{
@@ -197,16 +197,15 @@ describe('literal and enum combinators', () => {
 		expect(error.message).toBe('enumOf: enumeration could not be read')
 	})
 
-	it('enumOf narrows an inline object literal argument to its literal value union (type-level)', () => {
+	it('`enumOf` narrows an inline object literal argument to its literal value union (type-level)', () => {
 		const isDirection = enumOf({ Up: 'up', Down: 'down' })
 		expectTypeOf(isDirection).toEqualTypeOf<Guard<'up' | 'down'>>()
 		const value: unknown = 'up'
-		if (isDirection(value)) {
-			expectTypeOf(value).toEqualTypeOf<'up' | 'down'>()
-		}
+		if (!isDirection(value)) throw new Error('Expected direction')
+		expectTypeOf(value).toEqualTypeOf<'up' | 'down'>()
 	})
 
-	it('enumOf keeps a wide record variable wide (type-level lock)', () => {
+	it('`enumOf` keeps a wide record variable wide (type-level lock)', () => {
 		const values: Record<string, string> = { Up: 'up', Down: 'down' }
 		const isDirection = enumOf(values)
 		expectTypeOf(isDirection).toEqualTypeOf<Guard<string>>()
@@ -214,28 +213,27 @@ describe('literal and enum combinators', () => {
 		expect(isDirection('left')).toBe(false)
 	})
 
-	it('enumOf narrows a native enum argument to its member union (type-level lock)', () => {
+	it('`enumOf` narrows a native enum argument to its member union (type-level lock)', () => {
 		enum Direction {
 			Up = 'up',
 			Down = 'down',
 		}
 		const isDirection = enumOf(Direction)
 		const value: unknown = Direction.Up
-		if (isDirection(value)) {
-			expectTypeOf(value).toEqualTypeOf<Direction>()
-		}
+		if (!isDirection(value)) throw new Error('Expected direction')
+		expectTypeOf(value).toEqualTypeOf<Direction>()
 		expect(isDirection('up')).toBe(true)
 		expect(isDirection('left')).toBe(false)
 	})
 
-	it('literalOf uses SameValueZero semantics for NaN and signed zero', () => {
+	it('`literalOf` uses SameValueZero semantics for NaN and signed zero', () => {
 		expect(literalOf(Number.NaN)(Number.NaN)).toBe(true)
 		expect(literalOf(0)(-0)).toBe(true)
 		expect(literalOf(-0)(0)).toBe(true)
 		expect(literalOf(-0)(-0)).toBe(true)
 	})
 
-	it('literalOf accepts one array of literals as the same guard the listed form builds', () => {
+	it('`literalOf` accepts one array of literals as the same guard the listed form builds', () => {
 		const vocabulary: readonly ['a', 'b', 1, true] = ['a', 'b', 1, true]
 		const listed = literalOf(...vocabulary)
 		const collected = literalOf(vocabulary)
@@ -247,13 +245,13 @@ describe('literal and enum combinators', () => {
 		expect(collected('c')).toBe(false)
 	})
 
-	it('literalOf keeps SameValueZero semantics in the array form', () => {
+	it('`literalOf` keeps SameValueZero semantics in the array form', () => {
 		expect(literalOf([Number.NaN])(Number.NaN)).toBe(true)
 		expect(literalOf([0])(-0)).toBe(true)
 		expect(literalOf([-0])(0)).toBe(true)
 	})
 
-	it('literalOf array vocabularies ignore caller-defined iteration', () => {
+	it('`literalOf` ignores caller-defined iteration on array vocabularies', () => {
 		const vocabulary = ['indexed']
 		const iterated = ['iterated']
 		Object.defineProperty(vocabulary, Symbol.iterator, {
@@ -265,7 +263,7 @@ describe('literal and enum combinators', () => {
 		expect(guard('iterated')).toBe(false)
 	})
 
-	it('literalOf refuses an impossible reported vocabulary length without caller iteration', () => {
+	it('`literalOf` refuses an impossible reported vocabulary length without caller iteration', () => {
 		const iterated = ['iterated']
 		const vocabulary = new Proxy(['indexed'], {
 			get(target, key, receiver) {
@@ -280,13 +278,13 @@ describe('literal and enum combinators', () => {
 		expect(error.message).toBe('literalOf: literals could not be read')
 	})
 
-	it('literalOf narrows the array form to the same literal union as the listed form (type-level)', () => {
+	it('`literalOf` narrows the array form to the same literal union as the listed form (type-level)', () => {
 		const listed = literalOf('admin', 'member')
 		const collected = literalOf(['admin', 'member'])
 		expectTypeOf(collected).toEqualTypeOf<typeof listed>()
 	})
 
-	it('literalOf takes a vocabulary too large to spread into arguments', () => {
+	it('`literalOf` takes a vocabulary too large to spread into arguments', () => {
 		const vocabulary = buildWideVocabulary()
 		const guard = literalOf(vocabulary)
 
@@ -385,7 +383,7 @@ describe('recordOf, pickOf, omitOf', () => {
 		}
 	})
 
-	it('recordOf owns every consumed guard once at construction', () => {
+	it('`recordOf` owns every consumed guard once at construction', () => {
 		const reads = new ObservationCounter()
 		const source: { a: Guard<unknown> } = { a: isString }
 		const shape = new Proxy(source, {
@@ -402,7 +400,7 @@ describe('recordOf, pickOf, omitOf', () => {
 		expect(reads.value).toBe(1)
 	})
 
-	it('recordOf guard meaning cannot drift after construction', () => {
+	it('`recordOf` preserves guard meaning against drift after construction', () => {
 		const shape: { a: Guard<unknown> } = { a: isString }
 		const guard = recordOf(shape)
 		shape.a = isNumber
@@ -411,7 +409,7 @@ describe('recordOf, pickOf, omitOf', () => {
 		expect(guard({ a: 1 })).toBe(false)
 	})
 
-	it('recordOf requires own non-enumerable string declarations only', () => {
+	it('`recordOf` requires own non-enumerable string declarations only', () => {
 		const symbol = Symbol('guard')
 		const shape: GuardsShape = {}
 		Object.setPrototypeOf(shape, { inherited: isNumber })
@@ -429,7 +427,7 @@ describe('recordOf, pickOf, omitOf', () => {
 		expect(guard({ hidden: 'value', [symbol]: true })).toBe(true)
 	})
 
-	it('recordOf owns optional membership before caller-list mutation', () => {
+	it('`recordOf` owns optional membership before caller-list mutation', () => {
 		const optional: Array<'note'> = ['note']
 		const guard = recordOf({ id: isString, note: isString }, optional)
 		optional.length = 0
@@ -440,7 +438,7 @@ describe('recordOf, pickOf, omitOf', () => {
 		expect(guard({ id: 'u1', note: 1 })).toBe(false)
 	})
 
-	it('recordOf asks its member guards in declaration order and stops at the first refusal', () => {
+	it('`recordOf` asks its member guards in declaration order and stops at the first refusal', () => {
 		const asked = createRecorder<readonly [string]>()
 		const guard = recordOf({
 			alpha: (value: unknown): value is string => {
@@ -464,7 +462,7 @@ describe('recordOf, pickOf, omitOf', () => {
 		expect(asked.calls).toEqual([['alpha'], ['beta']])
 	})
 
-	it('shape guards refuse an unreadable optional-key list at construction', () => {
+	it('refuses an unreadable optional-key list at construction in shape guards', () => {
 		for (const [reader, run] of Object.freeze<ReadonlyArray<readonly [string, () => unknown]>>([
 			['recordOf', () => recordOf({ a: isString }, createRevokedArrayProxy<'a'>())],
 			['objectOf', () => objectOf({ a: isString }, createRevokedArrayProxy<'a'>())],
@@ -475,7 +473,7 @@ describe('recordOf, pickOf, omitOf', () => {
 		}
 	})
 
-	it('pickOf and omitOf both require the complete own-key population', () => {
+	it('requires the complete own-key population in pickOf and omitOf', () => {
 		const shape = new Proxy(
 			{ a: isString },
 			{
@@ -495,7 +493,7 @@ describe('recordOf, pickOf, omitOf', () => {
 		}
 	})
 
-	it('pickOf and omitOf do not read an unrelated prototype', () => {
+	it('never reads an unrelated prototype in pickOf or omitOf', () => {
 		const shape = new Proxy(
 			{ a: isString, b: isNumber },
 			{
@@ -509,7 +507,7 @@ describe('recordOf, pickOf, omitOf', () => {
 		expect(omitOf(shape, ['b'])).toEqual({ a: isString })
 	})
 
-	it('pickOf and omitOf preserve own non-enumerable string declarations', () => {
+	it('preserves own non-enumerable string declarations in pickOf and omitOf', () => {
 		const shape: GuardsShape = {}
 		Object.defineProperty(shape, 'hidden', {
 			value: isString,
@@ -524,22 +522,21 @@ describe('recordOf, pickOf, omitOf', () => {
 		expect(omitted.hidden).toBe(isString)
 	})
 
-	it('lock: recordOf with an inline literal shape and bare optional literal marks only the listed key optional', () => {
+	it('`recordOf` marks only the listed key optional for an inline literal shape and bare optional literal', () => {
 		const optionalUser = recordOf({ id: isString, note: isString }, ['note'])
 		expectTypeOf(optionalUser).toEqualTypeOf<Guard<Readonly<{ id: string; note?: string }>>>()
 		const value: unknown = { id: 'u1' }
-		if (optionalUser(value)) {
-			expectTypeOf(value.id).toEqualTypeOf<string>()
-			expectTypeOf(value.note).toEqualTypeOf<string | undefined>()
-		}
+		if (!optionalUser(value)) throw new Error('Expected optional user')
+		expectTypeOf(value.id).toEqualTypeOf<string>()
+		expectTypeOf(value.note).toEqualTypeOf<string | undefined>()
 	})
 
-	it('lock: recordOf with optional: true marks every key as a true optional member', () => {
+	it('`recordOf` marks every key as a true optional member for optional true', () => {
 		const partialUser = recordOf({ id: isString, age: isNumber }, true)
 		expectTypeOf(partialUser).toEqualTypeOf<Guard<Readonly<{ id?: string; age?: number }>>>()
 	})
 
-	it("lock: recordOf with a wide GuardsShape variable and bare ['a'] infers K as readonly ['a']", () => {
+	it("`recordOf` infers K as readonly ['a'] for a wide GuardsShape variable and bare ['a']", () => {
 		const wideShape: GuardsShape = { a: isString, b: isNumber }
 		const guard = recordOf(wideShape, ['a'])
 		const value: unknown = { a: 'x', b: 1 }
@@ -549,7 +546,7 @@ describe('recordOf, pickOf, omitOf', () => {
 		expect(guard({ a: 'x' })).toBe(false)
 	})
 
-	it('lock: pickOf/omitOf preserve bare-literal key inference', () => {
+	it('preserves bare-literal key inference in pickOf and omitOf', () => {
 		const shape = { id: isString, age: isNumber, name: isString }
 		const picked = pickOf(shape, ['id', 'name'])
 		const omitted = omitOf(shape, ['age'])
@@ -557,7 +554,7 @@ describe('recordOf, pickOf, omitOf', () => {
 		expectTypeOf(omitted).toEqualTypeOf<Omit<typeof shape, 'age'>>()
 	})
 
-	it("lock (runtime): recordOf(wide, ['a']) rejects a record missing required 'b'", () => {
+	it("`recordOf` rejects a record missing required 'b' for wide and ['a']", () => {
 		const wideShape: GuardsShape = { a: isString, b: isNumber }
 		const guard = recordOf(wideShape, ['a'])
 		expect(guard({ a: 'x', b: 1 })).toBe(true)
@@ -610,7 +607,7 @@ describe('objectOf', () => {
 		expect(partial({ id: 'u1' })).toBe(true)
 	})
 
-	it('prototype-accessor defining control: objectOf true; recordOf false', () => {
+	it('accepts prototype-accessor definitions in objectOf while recordOf rejects them', () => {
 		class ForeignResult {
 			get conclusion(): boolean {
 				return true
@@ -743,7 +740,7 @@ describe('keyOf', () => {
 		expect(keyOf({ constructor: 'x' })('constructor')).toBe(true)
 	})
 
-	it('handles symbol and numeric keys', () => {
+	it('accepts own symbol and numeric keys and rejects absent ones', () => {
 		const sym = Symbol('key')
 		expect(keyOf({ [sym]: 42 })(sym)).toBe(true)
 		expect(keyOf({ a: 1 })(Symbol('absent'))).toBe(false)
@@ -830,7 +827,7 @@ describe('refinement, laziness, transforms, nullability', () => {
 		expect(nonEmpty('')).toBe(false)
 	})
 
-	it('whereOf narrows the result type with a type-guard predicate', () => {
+	it('`whereOf` narrows the result type with a type-guard predicate', () => {
 		// A narrowing predicate refines Guard<number> → Guard<5>; the runtime guard
 		// passes only when the value is genuinely 5.
 		const isFive = whereOf(isNumber, (n): n is 5 => n === 5)
@@ -1091,51 +1088,54 @@ describe('instanceOf', () => {
 
 	it('narrows to the same Date type as isInstance', () => {
 		const value: unknown = new Date(0)
+		const secondValue: unknown = new Date(0)
 		const isDateValue = instanceOf(Date)
 		expect(isDateValue(value)).toBe(true)
-		expect(isInstance(value, Date)).toBe(true)
-		if (isDateValue(value)) expectTypeOf(value).toEqualTypeOf<Date>()
-		if (isInstance(value, Date)) expectTypeOf(value).toEqualTypeOf<Date>()
+		expect(isInstance(secondValue, Date)).toBe(true)
+		if (!isDateValue(value)) throw new Error('Expected Date')
+		expectTypeOf(value).toEqualTypeOf<Date>()
+		if (!isInstance(secondValue, Date)) throw new Error('Expected Date')
+		expectTypeOf(secondValue).toEqualTypeOf<Date>()
 	})
 })
 
 describe('empty-collection and zero-guard edge cases', () => {
-	it('element combinators are vacuously true on empty collections', () => {
+	it('accepts empty collections vacuously across element combinators', () => {
 		expect(arrayOf(isString)([])).toBe(true)
 		expect(arrayOf(isNumber)([])).toBe(true)
 		expect(setOf(isString)(new Set())).toBe(true)
 		expect(mapOf(isString, isNumber)(new Map())).toBe(true)
 	})
 
-	it('tupleOf() (zero guards) matches only the empty array', () => {
+	it('matches only the empty array for zero-guard tupleOf', () => {
 		const guard = tupleOf()
 		expect(guard([])).toBe(true)
 		expect(guard([1])).toBe(false)
 		expect(guard(['a', 'b'])).toBe(false)
 	})
 
-	it('unionOf() (no guards) is always false; intersectionOf() (no guards) is always true', () => {
+	it('returns false for zero-guard unionOf and true for zero-guard intersectionOf', () => {
 		expect(unionOf()('anything')).toBe(false)
 		expect(unionOf()(42)).toBe(false)
 		expect(intersectionOf()('anything')).toBe(true)
 		expect(intersectionOf()(null)).toBe(true)
 	})
 
-	it('orOf with two simple primitive guards', () => {
+	it('combines two simple primitive guards in orOf', () => {
 		const stringOrBoolean = orOf(isString, isBoolean)
 		expect(stringOrBoolean('hi')).toBe(true)
 		expect(stringOrBoolean(false)).toBe(true)
 		expect(stringOrBoolean(42)).toBe(false)
 	})
 
-	it('complementOf narrows with a primitive base', () => {
+	it('`complementOf` narrows with a primitive base', () => {
 		const nonEmpty = complementOf(isString, isEmptyString)
 		expect(nonEmpty('hi')).toBe(true)
 		expect(nonEmpty('')).toBe(false)
 		expect(nonEmpty(42)).toBe(false)
 	})
 
-	it('notOf negates a primitive guard', () => {
+	it('`notOf` negates a primitive guard', () => {
 		const notNull = notOf(isNull)
 		expect(notNull('hello')).toBe(true)
 		expect(notNull(null)).toBe(false)
@@ -1143,7 +1143,7 @@ describe('empty-collection and zero-guard edge cases', () => {
 })
 
 describe('user-callback throw containment', () => {
-	it('logical, refinement, and nullish combinators contain every callback throw', () => {
+	it('contains every callback throw across logical, refinement, and nullish combinators', () => {
 		// A throwing member is a NON-MATCH, and the answer that follows from that
 		// differs by combinator: a conjunction fails, a disjunction still passes on
 		// a sibling that accepts, and a negation of a non-match passes. The whole
@@ -1207,7 +1207,7 @@ describe('user-callback throw containment', () => {
 		expect(instanceOf(Date)({})).toBe(false)
 	})
 
-	it('whereOf: a throwing refinement predicate is contained as a non-match', () => {
+	it('`whereOf` contains a throwing refinement predicate as a non-match', () => {
 		const throwingRefine = whereOf(isString, (_value: string): boolean => {
 			throw new Error('refinement error')
 		})
@@ -1217,7 +1217,7 @@ describe('user-callback throw containment', () => {
 		expect(throwingRefine(42)).toBe(false)
 	})
 
-	it('lazyOf: a throwing thunk is contained as a non-match', () => {
+	it('`lazyOf` contains a throwing thunk as a non-match', () => {
 		const throwingThunk = lazyOf<string>(() => {
 			throw new Error('thunk error')
 		})
@@ -1225,7 +1225,7 @@ describe('user-callback throw containment', () => {
 		expect(throwingThunk('hello')).toBe(false)
 	})
 
-	it('lazyOf: a resolved guard that throws is contained as a non-match', () => {
+	it('`lazyOf` contains a resolved guard that throws as a non-match', () => {
 		const throwingResolved = lazyOf<string>(() => (_value: unknown): _value is string => {
 			throw new Error('resolved guard error')
 		})
@@ -1233,7 +1233,7 @@ describe('user-callback throw containment', () => {
 		expect(throwingResolved('hello')).toBe(false)
 	})
 
-	it('transformOf: a throwing projector is contained as a non-match', () => {
+	it('`transformOf` contains a throwing projector as a non-match', () => {
 		const throwingGuard = transformOf(
 			isString,
 			(_value: string) => {
@@ -1307,7 +1307,7 @@ describe('combinator totality sweep', () => {
 		}
 	})
 
-	it('a guard from every combinator factory returns a boolean for every hostile fixture', () => {
+	it('returns a boolean from every combinator factory guard for every hostile fixture', () => {
 		const recursive: Guard<unknown> = unionOf(isString, arrayOf(lazyOf(() => recursive)))
 		const shape = { id: isString, count: isNumber }
 		const guards: ReadonlyArray<Guard<unknown>> = [
@@ -1368,7 +1368,7 @@ describe('optionalOf', () => {
 })
 
 describe('container-combinator throw containment', () => {
-	it('recordOf: a hostile getter on a value read is contained as a non-match', () => {
+	it('`recordOf` contains a hostile getter on a value read as a non-match', () => {
 		const hostile: unknown = Object.freeze({
 			get a() {
 				throw new Error('hostile getter')
@@ -1379,7 +1379,7 @@ describe('container-combinator throw containment', () => {
 		expect(guard(hostile)).toBe(false)
 	})
 
-	it('arrayOf and tupleOf: a Proxy with a throwing get trap is contained as a non-match', () => {
+	it('contains a Proxy with a throwing get trap as a non-match in arrayOf and tupleOf', () => {
 		const target = ['a', 'b']
 		const hostile = new Proxy(target, {
 			get() {
@@ -1395,7 +1395,7 @@ describe('container-combinator throw containment', () => {
 		expect(tupleGuard(hostile)).toBe(false)
 	})
 
-	it('setOf: a hostile iterator no longer decides the answer, the genuine contents do', () => {
+	it('`setOf` ignores a hostile iterator and decides on genuine contents', () => {
 		// A real Set whose iterator is overridden to throw. The guard reads
 		// `[[SetData]]` through the CAPTURED `Set.prototype.forEach`, so the
 		// iterator is never entered: the verdict is about what the set genuinely
@@ -1417,7 +1417,7 @@ describe('container-combinator throw containment', () => {
 		expect(guard(mixed)).toBe(false)
 	})
 
-	it('mapOf: a hostile iterator no longer decides the answer, the genuine entries do', () => {
+	it('`mapOf` ignores a hostile iterator and decides on genuine entries', () => {
 		const numbers = new Map<unknown, unknown>([['a', 1]])
 		const mixed = new Map<unknown, unknown>([['a', 'not-a-number']])
 		for (const map of [numbers, mixed]) {
@@ -1433,7 +1433,7 @@ describe('container-combinator throw containment', () => {
 		expect(guard(mixed)).toBe(false)
 	})
 
-	it('arrayOf: a throwing predicate is contained as a non-match', () => {
+	it('`arrayOf` contains a throwing predicate as a non-match', () => {
 		const guard = arrayOf((_value: unknown): boolean => {
 			throw new Error('predicate error')
 		})
@@ -1441,7 +1441,7 @@ describe('container-combinator throw containment', () => {
 		expect(guard(['a'])).toBe(false)
 	})
 
-	it('tupleOf: a throwing predicate is contained as a non-match', () => {
+	it('`tupleOf` contains a throwing predicate as a non-match', () => {
 		const guard = tupleOf((_value: unknown): boolean => {
 			throw new Error('predicate error')
 		})
@@ -1449,7 +1449,7 @@ describe('container-combinator throw containment', () => {
 		expect(guard(['a'])).toBe(false)
 	})
 
-	it('setOf: a throwing predicate is contained as a non-match', () => {
+	it('`setOf` contains a throwing predicate as a non-match', () => {
 		const guard = setOf((_value: unknown): boolean => {
 			throw new Error('predicate error')
 		})
@@ -1457,7 +1457,7 @@ describe('container-combinator throw containment', () => {
 		expect(guard(new Set(['a']))).toBe(false)
 	})
 
-	it('mapOf: a throwing predicate is contained as a non-match', () => {
+	it('`mapOf` contains a throwing predicate as a non-match', () => {
 		const guard = mapOf(
 			(_value: unknown): boolean => {
 				throw new Error('key predicate error')
@@ -1468,7 +1468,7 @@ describe('container-combinator throw containment', () => {
 		expect(guard(new Map([['a', 1]]))).toBe(false)
 	})
 
-	it('recordOf: a throwing predicate is contained as a non-match', () => {
+	it('`recordOf` contains a throwing predicate as a non-match', () => {
 		const guard = recordOf({
 			a: (_value: unknown): _value is unknown => {
 				throw new Error('predicate error')
@@ -1486,7 +1486,7 @@ describe('membership answered through an unredirectable vocabulary', () => {
 	// The lie is installed for the whole call, so both the build and the read run
 	// under it.
 
-	it('literalOf rejects a non-member while Set.prototype.has answers true', () => {
+	it('`literalOf` rejects a non-member while Set.prototype.has answers true', () => {
 		const answers = replaceIntrinsic(Set.prototype, 'has', acceptRecognition, () => ({
 			member: literalOf('a', 'b')('a'),
 			stranger: literalOf('a', 'b')('NOT-A-MEMBER'),
@@ -1496,7 +1496,7 @@ describe('membership answered through an unredirectable vocabulary', () => {
 		expect(answers).toEqual({ member: true, stranger: false, listed: false })
 	})
 
-	it('literalOf accepts a member while Set.prototype.has answers false', () => {
+	it('`literalOf` accepts a member while Set.prototype.has answers false', () => {
 		const answers = replaceIntrinsic(Set.prototype, 'has', denyRecognition, () =>
 			literalOf('a', 'b')('a'),
 		)
@@ -1504,7 +1504,7 @@ describe('membership answered through an unredirectable vocabulary', () => {
 		expect(answers).toBe(true)
 	})
 
-	it('enumOf rejects a non-member while Set.prototype.has answers true', () => {
+	it('`enumOf` rejects a non-member while Set.prototype.has answers true', () => {
 		const answers = replaceIntrinsic(Set.prototype, 'has', acceptRecognition, () => ({
 			member: enumOf({ red: 'r', blue: 'b' })('r'),
 			stranger: enumOf({ red: 'r', blue: 'b' })('NOT-A-MEMBER'),
@@ -1513,7 +1513,7 @@ describe('membership answered through an unredirectable vocabulary', () => {
 		expect(answers).toEqual({ member: true, stranger: false })
 	})
 
-	it('enumOf answers false instead of throwing while Set.prototype.has throws', () => {
+	it('`enumOf` answers false instead of throwing while Set.prototype.has throws', () => {
 		// A guard never throws for adversarial input. Its sibling `literalOf` had
 		// this right one screen away, which is exactly how the gap survived.
 		const answers = replaceIntrinsic(Set.prototype, 'has', throwMembership, () =>
@@ -1524,7 +1524,7 @@ describe('membership answered through an unredirectable vocabulary', () => {
 		expect(answers.success && answers.value).toBe(true)
 	})
 
-	it('recordOf still rejects an undeclared key while Set.prototype.has answers true', () => {
+	it('`recordOf` still rejects an undeclared key while Set.prototype.has answers true', () => {
 		const answers = replaceIntrinsic(Set.prototype, 'has', acceptRecognition, () => ({
 			exact: recordOf({ name: isString })({ name: 'Ada' }),
 			extra: recordOf({ name: isString })({ name: 'Ada', ghost: 1 }),
@@ -1534,7 +1534,7 @@ describe('membership answered through an unredirectable vocabulary', () => {
 		expect(answers).toEqual({ exact: true, extra: false, missing: false })
 	})
 
-	it('recordOf still requires a non-optional key while Set.prototype.has answers true', () => {
+	it('`recordOf` still requires a non-optional key while Set.prototype.has answers true', () => {
 		const guard = recordOf({ name: isString, age: isNumber }, ['age'])
 		const answers = replaceIntrinsic(Set.prototype, 'has', acceptRecognition, () => ({
 			optionalAbsent: guard({ name: 'Ada' }),
@@ -1544,7 +1544,7 @@ describe('membership answered through an unredirectable vocabulary', () => {
 		expect(answers).toEqual({ optionalAbsent: true, requiredAbsent: false })
 	})
 
-	it('keyOf rejects a key the object does not own while Set.prototype.has answers true', () => {
+	it('`keyOf` rejects a key the object does not own while Set.prototype.has answers true', () => {
 		const answers = replaceIntrinsic(Set.prototype, 'has', acceptRecognition, () => ({
 			member: keyOf({ red: 1, green: 2 })('red'),
 			stranger: keyOf({ red: 1, green: 2 })('purple'),
@@ -1553,7 +1553,7 @@ describe('membership answered through an unredirectable vocabulary', () => {
 		expect(answers).toEqual({ member: true, stranger: false })
 	})
 
-	it('pickOf and omitOf keep their selections while Set.prototype.has answers true', () => {
+	it('keeps pickOf and omitOf selections while Set.prototype.has answers true', () => {
 		const shape: GuardsShape = { name: isString, age: isNumber }
 		const answers = replaceIntrinsic(Set.prototype, 'has', acceptRecognition, () => ({
 			picked: Object.keys(pickOf(shape, ['name'])),

@@ -547,11 +547,11 @@ describe('ShapeValidator', () => {
 		const outer = attempt(() => validator.validate())
 
 		expect(outer.success).toBe(false)
-		if (outer.success) return
+		if (outer.success) throw new Error('expected validation failure')
 		expect(nested.length).toBeGreaterThan(1)
 		for (const error of nested) expect(error).toBe(outer.error)
 		expect(isContractError(outer.error)).toBe(true)
-		if (!isContractError(outer.error)) return
+		if (!isContractError(outer.error)) throw new Error('expected ContractError')
 		expect(outer.error.message).toBe(
 			'ShapeValidator.validate: shape validation may not be reentered',
 		)
@@ -660,7 +660,7 @@ describe('ShapeValidator', () => {
 		expect(compiled.is('')).toBe(false)
 	})
 
-	it('does not retain a stale fallback after a valid raw pattern', () => {
+	it('never retains a stale fallback after a valid raw pattern', () => {
 		const schema: JSONSchema = { pattern: 'valid' }
 		Object.defineProperty(schema, 'minLength', {
 			enumerable: true,
@@ -680,7 +680,7 @@ describe('ShapeValidator', () => {
 		expect(Object.hasOwn(error, 'cause')).toBe(false)
 	})
 
-	it('does not retain a stale fallback across shape nodes', () => {
+	it('never retains a stale fallback across shape nodes', () => {
 		const sibling = new Proxy({ category: 'string' } satisfies ContractShape, {
 			getOwnPropertyDescriptor(target, property) {
 				if (property === 'category') throw new Error('later sibling descriptor')
@@ -912,7 +912,7 @@ describe('ShapeValidator', () => {
 			const structure = captureContractError(() => new ShapeValidator(source).validate())
 			expect(structure.code).toBe('structure')
 
-			if (source.category !== 'object') return
+			if (source.category !== 'object') throw new Error('expected object shape')
 			Reflect.deleteProperty(source.properties, 'structure')
 			const cycle = captureContractError(() => new ShapeValidator(source).validate())
 			expect(cycle.code).toBe('cycle')
@@ -925,7 +925,7 @@ describe('ShapeValidator', () => {
 
 	it('keeps structure precedence on a cyclic graph without measuring depth', () => {
 		const source = createShapeValidationCase(['domain', 'cycle', 'structure'])
-		if (source.category !== 'object') return
+		if (source.category !== 'object') throw new Error('expected object shape')
 		const deep = Array.from({ length: COMPILE_DEPTH_LIMIT + 1 }).reduce<ContractShape>(
 			(node) => ({ category: 'array', items: node }),
 			{ category: 'string' },
@@ -1159,29 +1159,28 @@ describe('ShapeValidator', () => {
 			{ name: 'ShapeValidator.validate', open: validateSource },
 			{ name: 'validateShape', open: validateShape },
 		]
-		const escaped: string[] = []
 		// A row that never armed is reported rather than skipped: the escape check
 		// below sees a non-`ContractError` and names the row, so an instrument that
 		// silently failed to install cannot be read as a clean sweep.
 		const unarmed: Result<unknown> = { success: false, error: 'not armed' }
-
-		for (const intrinsic of intrinsics) {
+		const subjects = [
+			{ name: 'valid', shape: valid },
+			{ name: 'malformed', shape: malformed },
+		]
+		const escaped = intrinsics.flatMap((intrinsic) => {
 			const sentinel = Object.freeze({ stage: intrinsic.label })
-			for (const door of doors) {
-				for (const subject of [
-					{ name: 'valid', shape: valid },
-					{ name: 'malformed', shape: malformed },
-				]) {
-					const outcome = redirectIntrinsic(intrinsic, sentinel, (armed) =>
-						armed ? attempt(() => door.open(subject.shape)) : unarmed,
-					)
-					if (outcome.success) continue
-					if (!isContractError(outcome.error)) {
-						escaped.push(`${intrinsic.label} at ${door.name} (${subject.name})`)
-					}
-				}
-			}
-		}
+			return doors.flatMap((door) =>
+				subjects
+					.map((subject) => ({
+						subject,
+						outcome: redirectIntrinsic(intrinsic, sentinel, (armed) =>
+							armed ? attempt(() => door.open(subject.shape)) : unarmed,
+						),
+					}))
+					.filter(({ outcome }) => !outcome.success && !isContractError(outcome.error))
+					.map(({ subject }) => `${intrinsic.label} at ${door.name} (${subject.name})`),
+			)
+		})
 
 		expect(escaped).toEqual([])
 	})
@@ -1427,7 +1426,7 @@ describe('depth is measured over the captured graph (R6-A)', () => {
 		expect(error.code).toBe('depth')
 		const path = error.context?.path
 		expect(Array.isArray(path)).toBe(true)
-		if (!Array.isArray(path)) return
+		if (!Array.isArray(path)) throw new Error('expected array path')
 		expect(path[0]).toBe('properties')
 		expect(path[1]).toBe('alpha')
 		expect(path.length).toBe(COMPILE_DEPTH_LIMIT + 2)
@@ -1746,7 +1745,7 @@ describe('raw schema records are inspected once per call (R6-A)', () => {
 			expect(error.message).toBe('validateShape: raw schema exceeds the compilation depth limit')
 			const path = error.context?.path
 			expect(Array.isArray(path)).toBe(true)
-			if (!Array.isArray(path)) return
+			if (!Array.isArray(path)) throw new Error('expected array path')
 			expect(path.length).toBe(507)
 			expect(path.slice(0, 3)).toEqual(['properties', 'b', 'items'])
 			expect(path[506]).toBe('schema')

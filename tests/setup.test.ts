@@ -1263,18 +1263,18 @@ describe('sample corpora', () => {
 	})
 
 	it('answers a disjoint valid and invalid set per leaf kind and none for a container', () => {
-		const defects: string[] = []
-		for (const [label, shape] of leafShapeVariations()) {
+		const defects = leafShapeVariations().flatMap(([label, shape]) => {
 			const valid = validSamplesFor(shape)
 			const invalid = invalidSamplesFor(shape)
-			if (valid.length === 0) defects.push(`${label}: no valid sample`)
-			if (invalid.length === 0) defects.push(`${label}: no invalid sample`)
-			for (const value of valid) {
-				if (invalid.some((other) => Object.is(other, value))) {
-					defects.push(`${label}: ${String(value)} sits in both sets`)
-				}
-			}
-		}
+			const missing = [
+				...(valid.length === 0 ? [`${label}: no valid sample`] : []),
+				...(invalid.length === 0 ? [`${label}: no invalid sample`] : []),
+			]
+			const overlap = valid
+				.filter((value) => invalid.some((other) => Object.is(other, value)))
+				.map((value) => `${label}: ${String(value)} sits in both sets`)
+			return [...missing, ...overlap]
+		})
 		expect(defects).toEqual([])
 		expect(validSamplesFor(arrayShape(stringShape()))).toEqual([])
 		expect(invalidSamplesFor(objectShape({}))).toEqual([])

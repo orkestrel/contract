@@ -50,7 +50,7 @@ import {
 } from '../../setup.js'
 
 describe('primitive parsers', () => {
-	it('parseString returns strings as-is and coerces finite numbers', () => {
+	it('`parseString` returns strings as-is and coerces finite numbers', () => {
 		expect(parseString('hi')).toBe('hi')
 		expect(parseString('')).toBe('')
 		expect(parseString(42)).toBe('42')
@@ -62,7 +62,7 @@ describe('primitive parsers', () => {
 		expect(parseString(null)).toBeUndefined()
 	})
 
-	it('parseNumber accepts finite numbers and numeric strings', () => {
+	it('`parseNumber` accepts finite numbers and numeric strings', () => {
 		expect(parseNumber(42)).toBe(42)
 		expect(Object.is(parseNumber(-0), -0)).toBe(true)
 		expect(parseNumber('42')).toBe(42)
@@ -82,7 +82,7 @@ describe('primitive parsers', () => {
 		expect(parseNumber('1_000')).toBeUndefined()
 	})
 
-	it('parseInteger rejects fractional numbers', () => {
+	it('`parseInteger` rejects fractional numbers', () => {
 		expect(parseInteger(42)).toBe(42)
 		expect(Object.is(parseInteger(-0), -0)).toBe(true)
 		expect(parseInteger('42')).toBe(42)
@@ -92,7 +92,7 @@ describe('primitive parsers', () => {
 		expect(parseInteger(2 ** 53)).toBe(2 ** 53)
 	})
 
-	it('parseBoolean accepts booleans and their string/number spellings', () => {
+	it('`parseBoolean` accepts booleans and their string/number spellings', () => {
 		expect(parseBoolean(true)).toBe(true)
 		expect(parseBoolean(false)).toBe(false)
 		expect(parseBoolean('true')).toBe(true)
@@ -106,7 +106,7 @@ describe('primitive parsers', () => {
 		expect(parseBoolean(null)).toBeUndefined()
 	})
 
-	it('parseNull accepts only null, returning null (not undefined) on success', () => {
+	it('`parseNull` accepts only null, returning null (not undefined) on success', () => {
 		expect(parseNull(null)).toBeNull()
 		expect(parseNull('null')).toBeUndefined()
 		expect(parseNull(undefined)).toBeUndefined()
@@ -115,7 +115,7 @@ describe('primitive parsers', () => {
 })
 
 describe('structural parsers', () => {
-	it('parseRecord narrows a plain record by reference', () => {
+	it('`parseRecord` narrows a plain record by reference', () => {
 		const record = { a: 1 }
 		expect(parseRecord(record)).toBe(record)
 		const frozen = Object.freeze({ a: 1 })
@@ -129,13 +129,13 @@ describe('structural parsers', () => {
 		expect(parseRecord(new Date())).toBeUndefined()
 	})
 
-	it('parseRecord refuses a record whose advertised property cannot be read', () => {
+	it('`parseRecord` refuses a record whose advertised property cannot be read', () => {
 		const error = captureContractError(() => parseRecord(createThrowingGetter()))
 		expect(error.code).toBe('structure')
 		expect(error.message).toBe('parseRecord: value could not be read')
 	})
 
-	it('parseArray narrows an array by reference, optionally guarding elements', () => {
+	it('`parseArray` narrows an array by reference, optionally guarding elements', () => {
 		const numbers = [1, 2, 3]
 		expect(parseArray(numbers)).toBe(numbers)
 		expect(parseArray(numbers, isNumber)).toBe(numbers)
@@ -144,7 +144,7 @@ describe('structural parsers', () => {
 		expect(parseArray({})).toBeUndefined()
 	})
 
-	it('parseArray returns undefined for hostile input and throwing element guards', () => {
+	it('`parseArray` returns undefined for hostile input and throwing element guards', () => {
 		const hostile = createRevokedArrayProxy()
 		expect(() => parseArray(hostile, isString)).not.toThrow()
 		expect(parseArray(hostile, isString)).toBeUndefined()
@@ -156,11 +156,11 @@ describe('structural parsers', () => {
 		).toBeUndefined()
 	})
 
-	it('parseArray rejects sparse arrays when guarding elements', () => {
+	it('`parseArray` rejects sparse arrays when guarding elements', () => {
 		expect(parseArray(buildSparseArray(), isString)).toBeUndefined()
 	})
 
-	it('parseArray refuses split index membership and accepts the dense control', () => {
+	it('`parseArray` refuses split index membership and accepts the dense control', () => {
 		const split = new Proxy([1, 2], {
 			ownKeys() {
 				return ['0', 'length']
@@ -174,7 +174,7 @@ describe('structural parsers', () => {
 		expect(parseArray([1, 2], isNumber)).toEqual([1, 2])
 	})
 
-	it('parseArray reads dense indices rather than caller-defined iteration', () => {
+	it('`parseArray` reads dense indices rather than caller-defined iteration', () => {
 		const value = [1, 2]
 		Object.defineProperty(value, Symbol.iterator, {
 			value() {
@@ -185,7 +185,7 @@ describe('structural parsers', () => {
 		expect(parseArray(value, isNumber)).toBe(value)
 	})
 
-	it('parseArray returns undefined for a malformed array length view', () => {
+	it('`parseArray` returns undefined for a malformed array length view', () => {
 		const value = new Proxy([1, 2, 3], {
 			get(target, key, receiver) {
 				return key === 'length' ? -1 : Reflect.get(target, key, receiver)
@@ -195,7 +195,7 @@ describe('structural parsers', () => {
 		expect(parseArray(value, isNumber)).toBeUndefined()
 	})
 
-	it('parseEnum matches one of the allowed literals', () => {
+	it('`parseEnum` matches one of the allowed literals', () => {
 		const allowed: readonly ['a', 'b'] = ['a', 'b']
 		expect(parseEnum('a', allowed)).toBe('a')
 		expect(parseEnum('b', allowed)).toBe('b')
@@ -203,7 +203,7 @@ describe('structural parsers', () => {
 		expect(parseEnum(1, allowed)).toBeUndefined()
 	})
 
-	it('parseEnum widens to number and boolean literals, matching by identity only', () => {
+	it('`parseEnum` widens to number and boolean literals, matching by identity only', () => {
 		expect(parseEnum(1, [1, 2])).toBe(1)
 		expect(parseEnum(true, [true, false])).toBe(true)
 		// No cross-type coercion — a numeric-looking string never matches a number literal.
@@ -212,14 +212,14 @@ describe('structural parsers', () => {
 		expect(parseEnum(Number.NaN, [Number.NaN])).toBe(Number.NaN)
 	})
 
-	it('parseEnum preserves signed-zero soundness with literalOf SameValueZero membership', () => {
+	it('`parseEnum` preserves signed-zero soundness with literalOf SameValueZero membership', () => {
 		const allowed: readonly [0] = [0]
 
 		expect(literalOf(...allowed)(-0)).toBe(true)
 		expect(Object.is(parseEnum(-0, allowed), -0)).toBe(true)
 	})
 
-	it('parseEnum answers an empty, a holed, and a one-member vocabulary and a match at either end', () => {
+	it('`parseEnum` answers an empty, a holed, and a one-member vocabulary and a match at either end', () => {
 		const holed = ['a', 'b']
 		Reflect.deleteProperty(holed, '1')
 
@@ -231,14 +231,14 @@ describe('structural parsers', () => {
 		expect(parseEnum('x', ['z', 'y', 'x'])).toBe('x')
 	})
 
-	it('parseEnum returns undefined when the allowed array is a revoked Proxy', () => {
+	it('`parseEnum` returns undefined when the allowed array is a revoked Proxy', () => {
 		const allowed = createRevokedArrayProxy<string>()
 
 		expect(() => parseEnum('value', allowed)).not.toThrow()
 		expect(parseEnum('value', allowed)).toBeUndefined()
 	})
 
-	it('parseEnum and parseEnumField ignore caller-defined vocabulary iteration', () => {
+	it('`parseEnum` ignores caller-defined vocabulary iteration alongside `parseEnumField`', () => {
 		const allowed = ['indexed']
 		const iterated = ['iterated']
 		Object.defineProperty(allowed, Symbol.iterator, {
@@ -251,7 +251,7 @@ describe('structural parsers', () => {
 		expect(parseEnumField({ value: 'iterated' }, 'value', allowed)).toBeUndefined()
 	})
 
-	it('parseEnum asks membership of its own snapshot while the array members lie', () => {
+	it('`parseEnum` asks membership of its own snapshot while the array members lie', () => {
 		const answers = replaceIntrinsic(Array.prototype, 'includes', acceptRecognition, () =>
 			replaceIntrinsic(Array.prototype, 'some', acceptRecognition, () => [
 				parseEnum('zzz', ['a', 'b']),
@@ -263,7 +263,7 @@ describe('structural parsers', () => {
 		expect(answers).toEqual([undefined, 'b', 0])
 	})
 
-	it('parseEnum refuses an impossible reported length without caller iteration', () => {
+	it('`parseEnum` refuses an impossible reported length without caller iteration', () => {
 		const iterated = ['iterated']
 		const allowed = new Proxy(['indexed'], {
 			get(target, key, receiver) {
@@ -276,7 +276,7 @@ describe('structural parsers', () => {
 		expect(parseEnum('iterated', allowed)).toBeUndefined()
 	})
 
-	it('parseJSONValue narrows a cycle-safe JSON tree by reference', () => {
+	it('`parseJSONValue` narrows a cycle-safe JSON tree by reference', () => {
 		const tree = { nested: [1, 'x', null] }
 		expect(parseJSONValue(tree)).toBe(tree)
 		expect(parseJSONValue(Number.NaN)).toBeUndefined()
@@ -289,7 +289,7 @@ describe('structural parsers', () => {
 		expect(parseJSONValue(cyclic)).toBeUndefined()
 	})
 
-	it('parseJSONValue distinguishes an unreadable tree from an invalid JSON value', () => {
+	it('`parseJSONValue` distinguishes an unreadable tree from an invalid JSON value', () => {
 		expect(parseJSONValue(Number.NaN)).toBeUndefined()
 		const error = captureContractError(() => parseJSONValue(createThrowingGetter()))
 		expect(error.code).toBe('structure')
@@ -298,7 +298,7 @@ describe('structural parsers', () => {
 })
 
 describe('record-field parsers', () => {
-	it('read and parse fields by key', () => {
+	it('reads and parses fields by key', () => {
 		const record: Record<string, unknown> = {
 			name: 'Ada',
 			count: '42',
@@ -320,7 +320,7 @@ describe('record-field parsers', () => {
 		expect(parseStringField(record, 'missing')).toBeUndefined()
 	})
 
-	it('read and parse nested fields by key path', () => {
+	it('reads and parses nested fields by key path', () => {
 		const record: Record<string, unknown> = {
 			user: {
 				profile: { name: 'Ada', age: '36', admin: 'true' },
@@ -355,7 +355,7 @@ describe('record-field parsers', () => {
 		expect(parseStringField(nested, ['defaults', 'role'])).toBeUndefined()
 	})
 
-	it('parseNullField and parseJSONValueField read present, absent, and nested paths', () => {
+	it('`parseNullField` reads present, absent, and nested paths alongside `parseJSONValueField`', () => {
 		const record: Record<string, unknown> = {
 			flag: null,
 			present: 'not null',
@@ -373,7 +373,7 @@ describe('record-field parsers', () => {
 		expect(parseJSONValueField(record, ['user', 'profile', 'setting'])).toBeNull()
 	})
 
-	it('parseNullField and parseJSONValueField never throw against a hostile getter', () => {
+	it('`parseNullField` never throws against a hostile getter alongside `parseJSONValueField`', () => {
 		const hostile = Object.defineProperty({}, 'a', {
 			enumerable: true,
 			configurable: true,
@@ -389,23 +389,23 @@ describe('record-field parsers', () => {
 })
 
 describe('parse ↔ guard soundness', () => {
-	it('parseString ↔ isString', () => {
+	it('`parseString` agrees with `isString`', () => {
 		expect(soundnessViolations(isString, parseString)).toEqual([])
 	})
 
-	it('parseNumber ↔ isFiniteNumber', () => {
+	it('`parseNumber` agrees with `isFiniteNumber`', () => {
 		expect(soundnessViolations(isFiniteNumber, parseNumber)).toEqual([])
 	})
 
-	it('parseInteger ↔ isInteger', () => {
+	it('`parseInteger` agrees with `isInteger`', () => {
 		expect(soundnessViolations(isInteger, parseInteger)).toEqual([])
 	})
 
-	it('parseBoolean ↔ isBoolean', () => {
+	it('`parseBoolean` agrees with `isBoolean`', () => {
 		expect(soundnessViolations(isBoolean, parseBoolean)).toEqual([])
 	})
 
-	it('parseRecord ↔ isRecord', () => {
+	it('`parseRecord` agrees with `isRecord`', () => {
 		const records = [{}, { a: 1 }, Object.freeze({ a: 1 }), Object.create(null)]
 		for (const record of records) {
 			expect(isRecord(record)).toBe(true)
@@ -413,35 +413,35 @@ describe('parse ↔ guard soundness', () => {
 		}
 	})
 
-	it('parseArray (guarded) ↔ arrayOf(isNumber)', () => {
+	it('`parseArray` agrees with `arrayOf(isNumber)` when guarded', () => {
 		expect(soundnessViolations(arrayOf(isNumber), (value) => parseArray(value, isNumber))).toEqual(
 			[],
 		)
 	})
 
-	it('parseArray (unguarded) ↔ isArray', () => {
+	it('`parseArray` agrees with `isArray` when unguarded', () => {
 		expect(soundnessViolations(isArray, (value) => parseArray(value))).toEqual([])
 	})
 
-	it('parseEnum ↔ literalOf', () => {
+	it('`parseEnum` agrees with `literalOf`', () => {
 		const allowed: readonly ['hello', 'abc'] = ['hello', 'abc']
 		expect(
 			soundnessViolations(literalOf(...allowed), (value) => parseEnum(value, allowed)),
 		).toEqual([])
 	})
 
-	it('parseEnum ↔ literalOf with mixed numeric/boolean literals', () => {
+	it('`parseEnum` agrees with `literalOf` for mixed numeric and boolean literals', () => {
 		const allowed: readonly [1, 2, true] = [1, 2, true]
 		expect(
 			soundnessViolations(literalOf(...allowed), (value) => parseEnum(value, allowed)),
 		).toEqual([])
 	})
 
-	it('parseNull ↔ isNull', () => {
+	it('`parseNull` agrees with `isNull`', () => {
 		expect(soundnessViolations(isNull, parseNull)).toEqual([])
 	})
 
-	it('parseJSONValue ↔ isJSONValue', () => {
+	it('`parseJSONValue` agrees with `isJSONValue`', () => {
 		expect(
 			soundnessViolations(isJSONValue, (value) => {
 				const outcome = attempt(() => parseJSONValue(value))
@@ -452,7 +452,7 @@ describe('parse ↔ guard soundness', () => {
 })
 
 describe('JSON parsers', () => {
-	it('parseJSON returns parsed values and undefined on malformed input', () => {
+	it('`parseJSON` returns parsed values and undefined on malformed input', () => {
 		expect(parseJSON('{"a":1}')).toEqual({ a: 1 })
 		expect(parseJSON('[1,2,3]')).toEqual([1, 2, 3])
 		expect(parseJSON('"hi"')).toBe('hi')
@@ -464,7 +464,7 @@ describe('JSON parsers', () => {
 		expect(parseJSON('')).toBeUndefined()
 	})
 
-	it('parseJSONAs validates the parsed value with the supplied guard', () => {
+	it('`parseJSONAs` validates the parsed value with the supplied guard', () => {
 		const isConfig = recordOf({ host: isString, tags: arrayOf(isString) })
 		expect(parseJSONAs('{"host":"localhost","tags":["a","b"]}', isConfig)).toEqual({
 			host: 'localhost',
@@ -476,7 +476,7 @@ describe('JSON parsers', () => {
 		expect(parseJSONAs('not json', isConfig)).toBeUndefined()
 	})
 
-	it('parseJSONAs returns undefined when the supplied guard throws', () => {
+	it('`parseJSONAs` returns undefined when the supplied guard throws', () => {
 		expect(() =>
 			parseJSONAs('{"value":true}', (_value: unknown): _value is { readonly value: boolean } =>
 				throwHostileAccess(),
@@ -489,14 +489,14 @@ describe('JSON parsers', () => {
 		).toBeUndefined()
 	})
 
-	it('parseJSONAs composes with isJSONPrimitive', () => {
+	it('`parseJSONAs` composes with `isJSONPrimitive`', () => {
 		expect(parseJSONAs('42', isJSONPrimitive)).toBe(42)
 		expect(parseJSONAs('"hi"', isJSONPrimitive)).toBe('hi')
 		expect(parseJSONAs('null', isJSONPrimitive)).toBeNull()
 		expect(parseJSONAs('{"a":1}', isJSONPrimitive)).toBeUndefined()
 	})
 
-	it('JSON_SCHEMA_TYPES drives the schema-type vocabulary via the shipped primitives', () => {
+	it('`JSON_SCHEMA_TYPES` drives the schema-type vocabulary via the shipped primitives', () => {
 		expect(parseEnum('object', JSON_SCHEMA_TYPES)).toBe('object')
 		expect(parseEnum('integer', JSON_SCHEMA_TYPES)).toBe('integer')
 		expect(parseEnum('widget', JSON_SCHEMA_TYPES)).toBeUndefined()
@@ -513,7 +513,7 @@ describe('coercion answered through an unredirectable vocabulary', () => {
 	// `Set.prototype.has = () => true` made `parseEnum('zzz', ['a', 'b'])` answer
 	// `'zzz'`.
 
-	it('parseEnum answers undefined for a non-member while Set.prototype.has answers true', () => {
+	it('`parseEnum` answers undefined for a non-member while Set.prototype.has answers true', () => {
 		const answers = replaceIntrinsic(Set.prototype, 'has', acceptRecognition, () => ({
 			member: parseEnum('a', ['a', 'b']),
 			stranger: parseEnum('zzz', ['a', 'b']),
@@ -523,7 +523,7 @@ describe('coercion answered through an unredirectable vocabulary', () => {
 		expect(answers).toEqual({ member: 'a', stranger: undefined, crossType: undefined })
 	})
 
-	it('parseEnum answers the member while Set.prototype.has answers false', () => {
+	it('`parseEnum` answers the member while Set.prototype.has answers false', () => {
 		const answers = replaceIntrinsic(Set.prototype, 'has', denyRecognition, () =>
 			parseEnum('a', ['a', 'b']),
 		)
@@ -531,7 +531,7 @@ describe('coercion answered through an unredirectable vocabulary', () => {
 		expect(answers).toBe('a')
 	})
 
-	it('parseEnumField inherits the same answer through its field reader', () => {
+	it('`parseEnumField` inherits the same answer through its field reader', () => {
 		const answers = replaceIntrinsic(Set.prototype, 'has', acceptRecognition, () => ({
 			member: parseEnumField({ role: 'a' }, 'role', ['a', 'b']),
 			stranger: parseEnumField({ role: 'zzz' }, 'role', ['a', 'b']),

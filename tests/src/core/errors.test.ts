@@ -93,7 +93,7 @@ describe('contract error', () => {
 		expect(isContractError(later)).toBe(false)
 	})
 
-	it('does not inspect a cause whose declared type is unknown', () => {
+	it('never inspects a cause whose declared type is unknown', () => {
 		const reads = new ObservationCounter()
 		const error = new ContractError('unread cause', { code: 'structure' })
 		Object.defineProperty(error, 'cause', {
@@ -138,7 +138,7 @@ describe('contract error', () => {
 		expect(reads.value).toBe(0)
 	})
 
-	it('does not read an omitted context field from a polluted prototype', () => {
+	it('never reads an omitted context field from a polluted prototype', () => {
 		for (const field of ['path', 'shape', 'limit', 'received']) {
 			const reads = new ObservationCounter()
 			const context = field === 'shape' ? { path: ['kept'] } : { shape: 'kept' }

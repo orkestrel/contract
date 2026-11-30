@@ -30,7 +30,7 @@ describe('SchemaCloner', () => {
 		expect(Reflect.ownKeys(SchemaCloner.prototype)).toEqual(['constructor', 'clone'])
 	})
 
-	it('does not observe the retained source during construction', () => {
+	it('never observes the retained source during construction', () => {
 		const source = Proxy.revocable<JSONSchema>({}, {})
 		source.revoke()
 

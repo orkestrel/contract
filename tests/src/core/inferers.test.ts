@@ -278,7 +278,7 @@ describe('valueToSchema — objects', () => {
 })
 
 describe('valueToSchema — cycles', () => {
-	it('does not hang or throw on a self-referential object, emitting {} at the back-edge', () => {
+	it('terminates without throwing on a self-referential object, emitting {} at the back-edge', () => {
 		const node: Record<string, unknown> = { name: 'root' }
 		node.self = node
 		expect(() => valueToSchema(node)).not.toThrow()
@@ -287,7 +287,7 @@ describe('valueToSchema — cycles', () => {
 		expect(schema.properties?.self).toEqual({})
 	})
 
-	it('does not hang or throw on a self-referential array', () => {
+	it('terminates without throwing on a self-referential array', () => {
 		const arr: unknown[] = [1]
 		arr.push(arr)
 		expect(() => valueToSchema(arr)).not.toThrow()
@@ -295,7 +295,7 @@ describe('valueToSchema — cycles', () => {
 })
 
 describe('valueToSchema — hostile input', () => {
-	it('does not drop an own "__proto__" key behind the Object.prototype setter', () => {
+	it('keeps an own "__proto__" key instead of dropping it behind the Object.prototype setter', () => {
 		const node: unknown = JSON.parse('{"__proto__":1,"a":2}')
 		const schema = valueToSchema(node)
 		expect(schema.properties).toHaveProperty('__proto__')
@@ -401,7 +401,7 @@ describe('samplesToSchema — records', () => {
 		expect(result.properties?.n).toEqual({ type: 'number' })
 	})
 
-	it('does not drop an own "__proto__" key behind the Object.prototype setter', () => {
+	it('keeps an own "__proto__" key instead of dropping it behind the Object.prototype setter', () => {
 		const row: unknown = JSON.parse('{"__proto__":1,"a":2}')
 		const schema = samplesToSchema([row])
 		expect(schema.properties).toHaveProperty('__proto__')
@@ -484,7 +484,7 @@ describe('stringToFormat — direct classification', () => {
 		expect(stringToFormat('550e8400-e29b-41d4-a716-446655440000')).toBe('uuid')
 	})
 
-	it('does not match an almost-UUID (wrong segment length)', () => {
+	it('rejects an almost-UUID (wrong segment length)', () => {
 		expect(stringToFormat('550e8400-e29b-41d4-a716-44665544000')).toBeUndefined()
 	})
 
@@ -521,7 +521,7 @@ describe('stringToFormat — direct classification', () => {
 		expect(stringToFormat('ada@example.com')).toBe('email')
 	})
 
-	it('does not match an almost-email (no domain dot)', () => {
+	it('rejects an almost-email (no domain dot)', () => {
 		expect(stringToFormat('ada@example')).toBeUndefined()
 	})
 
@@ -622,7 +622,7 @@ describe('samplesToFormat — unanimity', () => {
 })
 
 describe('valueToSchema — format option', () => {
-	it('does not emit format when the option is off', () => {
+	it('omits format when the option is off', () => {
 		expect(valueToSchema('2024-01-01')).toEqual({ type: 'string' })
 	})
 
@@ -710,7 +710,7 @@ describe('samplesToSchema — format across multiple samples', () => {
 		expect(result.properties?.id).toEqual({ type: 'string', format: 'uuid' })
 	})
 
-	it('does not emit format when the option is off, even with unanimous samples', () => {
+	it('omits format when the option is off, even with unanimous samples', () => {
 		expect(samplesToSchema(['2024-01-01', '2024-02-02'])).toEqual({ type: 'string' })
 	})
 })
@@ -726,22 +726,22 @@ describe('samplesToSchema — enum inference', () => {
 		expect(samplesToSchema([1, 2, 1, 3, 2], { enum: true })).toEqual({ enum: [1, 2, 3] })
 	})
 
-	it('does not fire without repetition (N distinct values across N samples)', () => {
+	it('omits enum without repetition (N distinct values across N samples)', () => {
 		expect(samplesToSchema(['a', 'b', 'c'], { enum: true })).toEqual({ type: 'string' })
 	})
 
-	it('does not fire over the cardinality cap', () => {
+	it('omits enum over the cardinality cap', () => {
 		const values = Array.from({ length: INFER_ENUM_LIMIT + 1 }, (_, index) => `v${index}`)
 		const repeated = [...values, values[0]]
 		expect(samplesToSchema(repeated, { enum: true })).toEqual({ type: 'string' })
 	})
 
-	it('does not fire on a heterogeneous / mixed-null slot', () => {
+	it('omits enum on a heterogeneous / mixed-null slot', () => {
 		expect(samplesToSchema(['active', null, 'active'], { enum: true }).enum).toBeUndefined()
 		expect(samplesToSchema(['active', true, 'active'], { enum: true }).enum).toBeUndefined()
 	})
 
-	it('does not fire on a number slot containing NaN (non-finite disqualifies)', () => {
+	it('omits enum on a number slot containing NaN (non-finite disqualifies)', () => {
 		// The slot is enum-ineligible, and the NaN sample itself infers `{}` (no
 		// JSON Schema type describes a non-finite number), so the unified result
 		// keeps both members rather than claiming every sample is a number.
@@ -750,7 +750,7 @@ describe('samplesToSchema — enum inference', () => {
 		})
 	})
 
-	it('does not fire under default options (enum off)', () => {
+	it('omits enum under default options (enum off)', () => {
 		expect(samplesToSchema(['active', 'inactive', 'active'])).toEqual({ type: 'string' })
 	})
 
@@ -764,7 +764,7 @@ describe('samplesToSchema — enum inference', () => {
 		expect(inferred).toEqual(compiled)
 	})
 
-	it('precedence: enum wins over format when both fire', () => {
+	it('prefers enum over format when both fire', () => {
 		const result = samplesToSchema(['2024-01-01', '2024-01-01'], { enum: true, format: true })
 		expect(result).toEqual({ enum: ['2024-01-01'] })
 	})
@@ -807,7 +807,7 @@ describe('valueToSchema — hostile input with format on', () => {
 		expect(error.message).toBe('valueToSchema: value could not be read')
 	})
 
-	it('does not drop an own "__proto__" key with format enabled', () => {
+	it('keeps an own "__proto__" key with format enabled', () => {
 		const node: unknown = JSON.parse('{"__proto__":"2024-01-01","a":"hi"}')
 		const schema = valueToSchema(node, { format: true })
 		expect(schema.properties).toHaveProperty('__proto__')
@@ -953,7 +953,7 @@ describe('array inference — hostile own-getter / Proxy-over-array refusal (C1)
 })
 
 describe('valueToSchema / samplesToSchema — option sanitization (C2)', () => {
-	it('does not hang on a 40000-deep array chain with a valid budget', () => {
+	it('terminates on a 40000-deep array chain with a valid budget', () => {
 		const current = Array.from({ length: 40000 }).reduce<unknown>((child) => [child], 'leaf')
 		expect(() => valueToSchema(current)).not.toThrow()
 	})
@@ -980,7 +980,7 @@ describe('valueToSchema / samplesToSchema — option sanitization (C2)', () => {
 		},
 	)
 
-	it('a negative properties limit never drops the last sorted key (sanitized back to the default budget)', () => {
+	it('never drops the last sorted key for a negative properties limit (sanitized back to the default budget)', () => {
 		const wide: Record<string, unknown> = { a: 1, b: 2, c: 3, d: 4, e: 5 }
 		const schema = valueToSchema(wide, { limits: { properties: -5 } })
 		// -5 sanitizes to INFER_BREADTH_LIMIT (no truncation for 5 keys), so
@@ -998,7 +998,7 @@ describe('valueToSchema / samplesToSchema — option sanitization (C2)', () => {
 })
 
 describe('valueToSchema — truncation opens the schema (C3)', () => {
-	it('does not close additionalProperties when the properties limit truncates the key list', () => {
+	it('leaves additionalProperties open when the properties limit truncates the key list', () => {
 		const schema = valueToSchema({ a: 1, b: 2, c: 3, d: 4 }, { limits: { properties: 2 } })
 		expect(schema.additionalProperties).not.toBe(false)
 		expect(schema.additionalProperties).toBe(true)
@@ -1015,7 +1015,7 @@ describe('valueToSchema — truncation opens the schema (C3)', () => {
 })
 
 describe('samplesToSchema — truncation opens the schema for record samples (C3)', () => {
-	it('does not close additionalProperties when the sample key union is truncated', () => {
+	it('leaves additionalProperties open when the sample key union is truncated', () => {
 		const schema = samplesToSchema([{ a: 1, b: 2, c: 3, d: 4 }], { limits: { properties: 2 } })
 		expect(schema.additionalProperties).not.toBe(false)
 		expect(schema.additionalProperties).toBe(true)
@@ -1295,16 +1295,12 @@ describe('canonicalStringify — encoding and read refusal', () => {
 	})
 
 	it('returns normally or gives the shared coded read refusal for every sample in the corpus', () => {
-		const raw: unknown[] = []
-		for (const value of SOUNDNESS_SAMPLE) {
+		const raw = SOUNDNESS_SAMPLE.filter((value) => {
 			const outcome = attempt(() => canonicalStringify(value))
-			if (
-				!outcome.success &&
-				(!isContractError(outcome.error) || outcome.error.code !== 'structure')
-			) {
-				raw.push(value)
-			}
-		}
+			return (
+				!outcome.success && (!isContractError(outcome.error) || outcome.error.code !== 'structure')
+			)
+		})
 		expect(raw).toEqual([])
 	})
 })
@@ -1602,7 +1598,7 @@ describe('samplesToSchema — nested containers and mixed sample shapes', () => 
 		expect(objectMember?.properties).toHaveProperty('__proto__')
 	})
 
-	it('one hostile-getter row refuses the whole sample claim', () => {
+	it('refuses the whole sample claim when one row has a hostile getter', () => {
 		const good = { a: 1, b: 2 }
 		const hostile: Record<string, unknown> = { a: 1 }
 		Object.defineProperty(hostile, 'b', {
@@ -1779,7 +1775,7 @@ describe('caller-owned inference arrays', () => {
 		expect(error.message).toBe('valueToSchema: value could not be read')
 	})
 
-	it('unifySchemas ignores caller iteration and keeps every indexed schema', () => {
+	it('`unifySchemas` ignores caller iteration and keeps every indexed schema', () => {
 		const schemas: JSONSchema[] = [{ type: 'string' }, { type: 'boolean' }]
 		const substituted: JSONSchema[] = [{ type: 'string' }]
 		Object.defineProperty(schemas, Symbol.iterator, {
@@ -1791,7 +1787,7 @@ describe('caller-owned inference arrays', () => {
 		})
 	})
 
-	it('samplesToFormat ignores contradictory membership for indexed strings', () => {
+	it('`samplesToFormat` ignores contradictory membership for indexed strings', () => {
 		const values = new Proxy(['2024-01-01', '2024-02-02'], {
 			has() {
 				return false
@@ -1801,7 +1797,7 @@ describe('caller-owned inference arrays', () => {
 		expect(samplesToFormat(values)).toBe('date')
 	})
 
-	it('inferPrimitiveEnum does not narrow away mixed indexed primitives through has', () => {
+	it('`inferPrimitiveEnum` keeps mixed indexed primitives without narrowing through `has`', () => {
 		const values = new Proxy(['a', 'a', true], {
 			has() {
 				return false
@@ -1823,7 +1819,7 @@ describe('caller-owned inference arrays', () => {
 		})
 	})
 
-	it('samplesToSchema keeps every indexed sample despite contradictory membership', () => {
+	it('`samplesToSchema` keeps every indexed sample despite contradictory membership', () => {
 		const samples = new Proxy([1, 2, 3], {
 			has() {
 				return false
@@ -1833,7 +1829,7 @@ describe('caller-owned inference arrays', () => {
 		expect(samplesToSchema(samples)).toEqual({ type: 'integer' })
 	})
 
-	it('samplesToSchema ignores an iterator that hides indexed record rows', () => {
+	it('`samplesToSchema` ignores an iterator that hides indexed record rows', () => {
 		const samples = [{ a: 1 }, { b: 'value' }]
 		const substituted = [samples[0]]
 		Object.defineProperty(samples, Symbol.iterator, {
@@ -1955,7 +1951,7 @@ describe('inference publishes its own answer under a lying publication walk', ()
 	// caller can rewrite. A `sort` that empties its receiver TRUNCATED a published
 	// schema and a substituted `map` replaced one wholesale, both silently.
 
-	it('valueToSchema publishes every property while Array.prototype.sort empties', () => {
+	it('`valueToSchema` publishes every property while `Array.prototype.sort` empties', () => {
 		const published = replaceIntrinsic(Array.prototype, 'sort', clearValues, () =>
 			valueToSchema({ b: 1, a: 2 }),
 		)
@@ -1968,7 +1964,7 @@ describe('inference publishes its own answer under a lying publication walk', ()
 		})
 	})
 
-	it('valueToSchema publishes its own items while Array.prototype.map lies', () => {
+	it('`valueToSchema` publishes its own items while `Array.prototype.map` lies', () => {
 		const published = replaceIntrinsic(
 			Array.prototype,
 			'map',
@@ -1979,7 +1975,7 @@ describe('inference publishes its own answer under a lying publication walk', ()
 		expect(JSON.stringify(published)).not.toContain('INJECTED')
 	})
 
-	it('samplesToSchema publishes every sampled key while Array.prototype.sort empties', () => {
+	it('`samplesToSchema` publishes every sampled key while `Array.prototype.sort` empties', () => {
 		const published = replaceIntrinsic(Array.prototype, 'sort', clearValues, () =>
 			samplesToSchema([
 				{ b: 1, a: 2 },
@@ -1991,7 +1987,7 @@ describe('inference publishes its own answer under a lying publication walk', ()
 		expect(JSON.stringify(published)).toContain('"b"')
 	})
 
-	it('unifySchemas publishes its own members while Array.prototype.sort empties', () => {
+	it('`unifySchemas` publishes its own members while `Array.prototype.sort` empties', () => {
 		const published = replaceIntrinsic(Array.prototype, 'sort', clearValues, () =>
 			unifySchemas([{ type: 'string' }, { type: 'boolean' }]),
 		)
@@ -1999,7 +1995,7 @@ describe('inference publishes its own answer under a lying publication walk', ()
 		expect(published).toEqual({ anyOf: [{ type: 'boolean' }, { type: 'string' }] })
 	})
 
-	it('canonicalStringify publishes a marker-free key while the array iterator injects', () => {
+	it('`canonicalStringify` publishes a marker-free key while the array iterator injects', () => {
 		const published = replaceIntrinsic(Array.prototype, Symbol.iterator, injectMarker, () =>
 			attempt(() => canonicalStringify({ a: [1, 2] })),
 		)
@@ -2008,7 +2004,7 @@ describe('inference publishes its own answer under a lying publication walk', ()
 		expect(published.success ? String(published.value) : '').not.toContain('INJECTED')
 	})
 
-	it('inferPrimitiveEnum publishes its own vocabulary while Set.prototype.has answers true', () => {
+	it('`inferPrimitiveEnum` publishes its own vocabulary while `Set.prototype.has` answers true', () => {
 		const published = replaceIntrinsic(Set.prototype, 'has', acceptRecognition, () =>
 			inferPrimitiveEnum(['b', 'a', 'b'], INFER_ENUM_LIMIT),
 		)

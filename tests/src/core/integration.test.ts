@@ -169,30 +169,28 @@ const SEEDS = [0, 1, 7, 42, 999]
 const MANY_SEEDS = Array.from({ length: 10 }, (_value, index) => index * 13 + 1)
 
 describe('per-primitive roundtrips', () => {
-	for (const [label, shape] of leafShapeVariations()) {
-		describe(`${label}`, () => {
-			it('is lockstep-sound across seeds', () => {
-				for (const seed of SEEDS) {
-					const lockstep = buildLockstep(shape, seed)
-					expect(lockstep.guarded).toBe(true)
-					expect(lockstep.parsed).toEqual(lockstep.value)
-					expect(lockstep.reparsed).toBe(true)
-				}
-			})
-
-			it('roundtrips through JSON byte-for-byte across seeds', () => {
-				for (const seed of SEEDS) {
-					const roundtrip = buildJSONRoundtrip(shape, seed)
-					expect(roundtrip.guarded).toBe(true)
-					expect(roundtrip.reencoded).toBe(roundtrip.text)
-				}
-			})
+	describe.each(leafShapeVariations())('%s', (_label, shape) => {
+		it('is lockstep-sound across seeds', () => {
+			for (const seed of SEEDS) {
+				const lockstep = buildLockstep(shape, seed)
+				expect(lockstep.guarded).toBe(true)
+				expect(lockstep.parsed).toEqual(lockstep.value)
+				expect(lockstep.reparsed).toBe(true)
+			}
 		})
-	}
+
+		it('roundtrips through JSON byte-for-byte across seeds', () => {
+			for (const seed of SEEDS) {
+				const roundtrip = buildJSONRoundtrip(shape, seed)
+				expect(roundtrip.guarded).toBe(true)
+				expect(roundtrip.reencoded).toBe(roundtrip.text)
+			}
+		})
+	})
 })
 
 describe('container / wrapper roundtrips', () => {
-	it('arrayShape over several leaf kinds, including bounds', () => {
+	it('`arrayShape` roundtrips over several leaf kinds, including bounds', () => {
 		const shapes = [
 			arrayShape(stringShape(), { min: 1, max: 4 }),
 			arrayShape(integerShape({ min: 0, max: 10 }), { max: 0 }),
@@ -212,7 +210,7 @@ describe('container / wrapper roundtrips', () => {
 		}
 	})
 
-	it('recordShape dictionaries', () => {
+	it('`recordShape` roundtrips dictionaries', () => {
 		const shapes = [recordShape(integerShape({ min: 0 })), recordShape(stringShape({ max: 5 }))]
 		for (const shape of shapes) {
 			for (const seed of SEEDS) {
@@ -227,7 +225,7 @@ describe('container / wrapper roundtrips', () => {
 		}
 	})
 
-	it('unionShape / oneOfShape mixed variants', () => {
+	it('`unionShape` roundtrips mixed variants alongside `oneOfShape`', () => {
 		const shapes = [
 			unionShape(stringShape(), integerShape(), booleanShape()),
 			oneOfShape(nullShape(), stringShape({ min: 1 })),
@@ -245,7 +243,7 @@ describe('container / wrapper roundtrips', () => {
 		}
 	})
 
-	it('nullableShape over leaves', () => {
+	it('`nullableShape` roundtrips over leaves', () => {
 		const shapes = [nullableShape(stringShape()), nullableShape(integerShape({ min: 0, max: 5 }))]
 		for (const shape of shapes) {
 			for (const seed of SEEDS) {
@@ -260,7 +258,7 @@ describe('container / wrapper roundtrips', () => {
 		}
 	})
 
-	it('optionalShape inside objectShape — present and absent key handling through parse', () => {
+	it('`optionalShape` omits absent keys and preserves present keys inside `objectShape`', () => {
 		const shape = objectShape({ name: stringShape({ min: 1 }), bio: optionalShape(stringShape()) })
 		const contract = createContract(shape)
 		// Present.
@@ -280,7 +278,7 @@ describe('container / wrapper roundtrips', () => {
 		}
 	})
 
-	it('additionalProperties open objects', () => {
+	it('`additionalProperties` validates open objects', () => {
 		const shape = objectShape(
 			{ id: stringShape() },
 			{ additionalProperties: integerShape({ min: 0 }) },
@@ -301,7 +299,7 @@ describe('container / wrapper roundtrips', () => {
 })
 
 describe('large composite contracts', () => {
-	it('compositeShape(2) is lockstep-sound and byte-for-byte across seeds', () => {
+	it('`compositeShape(2)` is lockstep-sound and byte-for-byte across seeds', () => {
 		const shape = compositeShape(2)
 		for (const seed of MANY_SEEDS) {
 			const lockstep = buildLockstep(shape, seed)
@@ -314,7 +312,7 @@ describe('large composite contracts', () => {
 		}
 	})
 
-	it('compositeShape(3) is lockstep-sound and byte-for-byte across seeds', () => {
+	it('`compositeShape(3)` is lockstep-sound and byte-for-byte across seeds', () => {
 		const shape = compositeShape(3)
 		for (const seed of MANY_SEEDS) {
 			const lockstep = buildLockstep(shape, seed)
@@ -327,7 +325,7 @@ describe('large composite contracts', () => {
 		}
 	})
 
-	it('a kitchen-sink contract combining every shape kind is lockstep-sound and byte-for-byte', () => {
+	it('is lockstep-sound and byte-for-byte for a kitchen-sink contract combining every shape kind', () => {
 		const shape = objectShape({
 			str: stringShape({ min: 1, max: 10, description: 'a string' }),
 			num: numberShape({ min: -50, max: 50 }),
@@ -355,7 +353,7 @@ describe('large composite contracts', () => {
 		}
 	})
 
-	it('determinism: the same seed produces deep-equal output across contracts of the same shape', () => {
+	it('produces deep-equal output across contracts of the same shape from the same seed', () => {
 		const shape = compositeShape(2)
 		// `compileWidenedContract` (not `createContract` directly) — `shape`'s
 		// static type is the widened `ContractShape` union, and letting
@@ -366,14 +364,14 @@ describe('large composite contracts', () => {
 		expect(first).toEqual(second)
 	})
 
-	it('schema sanity: compileSchema(shape) deep-equals contract.schema', () => {
+	it('produces `contract.schema` deep-equal to `compileSchema(shape)`', () => {
 		const shape = compositeShape(3)
 		// See the note above — `shape` is a widened `ContractShape`.
 		const contract = compileWidenedContract(shape)
 		expect(contract.schema).toEqual(compileSchema(shape))
 	})
 
-	it('a representative composite compiles to a hand-authored expected JSON Schema', () => {
+	it('compiles a representative composite to a hand-authored expected JSON Schema', () => {
 		const shape = objectShape(
 			{
 				name: stringShape({ min: 1 }),
@@ -427,22 +425,22 @@ describe('caller-reachable dispatch on a path whose contract forbids failure', (
 	]
 
 	it('lets no public door escape with a raw caller value while any member is redirected', () => {
+		const guardedDoors = doors.filter((door) => door.refusal !== 'raw')
 		const escaped: string[] = []
 
 		for (const row of iterateIndices(() => throwing.length)) {
 			const intrinsic = throwing[row]
-			if (intrinsic === undefined) continue
+			if (intrinsic === undefined) throw new Error('expected intrinsic at index')
 			const sentinel = Object.freeze({ stage: intrinsic.label })
-			for (const index of iterateIndices(() => doors.length)) {
-				const door = doors[index]
-				if (door === undefined || door.refusal === 'raw') continue
+			for (const index of iterateIndices(() => guardedDoors.length)) {
+				const door = guardedDoors[index]
+				if (door === undefined) throw new Error('expected door at index')
 				const outcome = redirectIntrinsic(intrinsic, sentinel, (armed) =>
 					armed ? attempt(door.open) : createInertOutcome(undefined),
 				)
-				if (outcome.success) continue
-				if (door.refusal === 'total' || !isContractError(outcome.error)) {
-					escaped[escaped.length] = `${intrinsic.label} at ${door.label}`
-				}
+				const failed =
+					!outcome.success && (door.refusal === 'total' || !isContractError(outcome.error))
+				escaped.push(...(failed ? [`${intrinsic.label} at ${door.label}`] : []))
 			}
 		}
 
@@ -457,7 +455,7 @@ describe('caller-reachable dispatch on a path whose contract forbids failure', (
 
 		for (const row of iterateIndices(() => throwing.length)) {
 			const intrinsic = throwing[row]
-			if (intrinsic === undefined) continue
+			if (intrinsic === undefined) throw new Error('expected intrinsic at index')
 			const sentinel = Object.freeze({ stage: intrinsic.label })
 			const outcome = redirectIntrinsic(intrinsic, sentinel, (armed) =>
 				armed
@@ -469,7 +467,7 @@ describe('caller-reachable dispatch on a path whose contract forbids failure', (
 						})
 					: createInertOutcome(undefined),
 			)
-			if (outcome.success || outcome.error !== sentinel) inert[inert.length] = intrinsic.label
+			inert.push(...(outcome.success || outcome.error !== sentinel ? [intrinsic.label] : []))
 		}
 
 		expect(inert).toEqual([])
@@ -485,46 +483,53 @@ describe('caller-reachable dispatch on a path whose contract forbids failure', (
 		const honest = new Map<string, string>()
 		for (const index of iterateIndices(() => doors.length)) {
 			const door = doors[index]
-			if (door === undefined) continue
+			if (door === undefined) throw new Error('expected door at index')
 			const outcome = attempt(door.open)
 			honest.set(door.label, outcome.success ? fingerprintOwnership(outcome.value) : 'refused')
 		}
+		const checkedDoors = doors.filter((door) => {
+			const baseline = honest.get(door.label)
+			return door.refusal !== 'raw' && baseline !== undefined && baseline !== 'refused'
+		})
 		const unfaithful: string[] = []
 
 		for (const row of iterateIndices(() => TERMINAL_LIES.length)) {
 			const lie = TERMINAL_LIES[row]
-			if (lie === undefined) continue
-			for (const index of iterateIndices(() => doors.length)) {
-				const door = doors[index]
-				if (door === undefined || door.refusal === 'raw') continue
+			if (lie === undefined) throw new Error('expected lie at index')
+			for (const index of iterateIndices(() => checkedDoors.length)) {
+				const door = checkedDoors[index]
+				if (door === undefined) throw new Error('expected door at index')
 				const baseline = honest.get(door.label)
-				if (baseline === undefined || baseline === 'refused') continue
+				if (baseline === undefined) throw new Error('expected honest baseline for door')
 				const outcome = lieIntrinsic(lie, (armed) =>
 					armed ? attempt(door.open) : createInertOutcome(undefined),
 				)
 				const site = `${lie.label} at ${door.label}`
-				if (!outcome.success) {
-					if (door.refusal === 'total' || !isContractError(outcome.error)) {
-						unfaithful[unfaithful.length] = `${site}: refused rawly`
-						continue
-					}
-					// Fidelity is asked of a REFUSAL too, not only of a success. A
-					// diagnostic is a published value: the round that fixed an injected
-					// `context.path` at one door left it open at two others, and this
-					// sweep could not see it because it inspected `outcome.value` alone.
-					const diagnosed = `${outcome.error.message} ${fingerprintOwnership(outcome.error.context)}`
-					if (diagnosed.includes('ghost') || diagnosed.includes('INJECTED')) {
-						unfaithful[unfaithful.length] = `${site}: published an injected diagnostic`
-					}
-					continue
-				}
-				const published = fingerprintOwnership(outcome.value)
-				if (!baseline.includes('MUTABLE') && published.includes('MUTABLE')) {
-					unfaithful[unfaithful.length] = `${site}: published a mutable graph`
-				}
-				if (published.includes('ghost') || published.includes('INJECTED')) {
-					unfaithful[unfaithful.length] = `${site}: published an injected member`
-				}
+				// Fidelity is asked of a REFUSAL too, not only of a success. A
+				// diagnostic is a published value: the round that fixed an injected
+				// `context.path` at one door left it open at two others, and this
+				// sweep could not see it because it inspected `outcome.value` alone.
+				const diagnosed =
+					!outcome.success && door.refusal !== 'total' && isContractError(outcome.error)
+						? `${outcome.error.message} ${fingerprintOwnership(outcome.error.context)}`
+						: ''
+				const refusalReason = outcome.success
+					? []
+					: door.refusal === 'total' || !isContractError(outcome.error)
+						? [`${site}: refused rawly`]
+						: diagnosed.includes('ghost') || diagnosed.includes('INJECTED')
+							? [`${site}: published an injected diagnostic`]
+							: []
+				const published = outcome.success ? fingerprintOwnership(outcome.value) : ''
+				const mutableReason =
+					outcome.success && !baseline.includes('MUTABLE') && published.includes('MUTABLE')
+						? [`${site}: published a mutable graph`]
+						: []
+				const injectedReason =
+					outcome.success && (published.includes('ghost') || published.includes('INJECTED'))
+						? [`${site}: published an injected member`]
+						: []
+				unfaithful.push(...refusalReason, ...mutableReason, ...injectedReason)
 			}
 		}
 
@@ -542,16 +547,16 @@ describe('caller-reachable dispatch on a path whose contract forbids failure', (
 		})
 		const lie = TERMINAL_LIES.find((row) => row.key === Symbol.iterator)
 		expect(lie).toBeDefined()
-		if (lie === undefined) return
+		if (lie === undefined) throw new Error('expected Symbol.iterator lie')
 
 		const outcome = lieIntrinsic(lie, (armed) =>
 			armed ? attempt(() => validateShape(hostile)) : createInertOutcome(undefined),
 		)
 
 		expect(outcome.success).toBe(false)
-		if (outcome.success) return
+		if (outcome.success) throw new Error('expected validateShape to fail')
 		expect(isContractError(outcome.error)).toBe(true)
-		if (!isContractError(outcome.error)) return
+		if (!isContractError(outcome.error)) throw new Error('expected ContractError')
 		expect(fingerprintOwnership(outcome.error.context)).not.toContain('INJECTED')
 	})
 })
@@ -657,13 +662,20 @@ describe('error recognition', () => {
 		// static would give callers a second surface that can decide recognition.
 		const answering: string[] = []
 		const authored = new ContractError('authored', { code: 'structure' })
-
-		for (const member of Object.getOwnPropertyNames(ContractError)) {
+		const callableMembers = Object.getOwnPropertyNames(ContractError).filter((member) => {
 			const descriptor = Object.getOwnPropertyDescriptor(ContractError, member)
-			if (descriptor === undefined || typeof descriptor.value !== 'function') continue
-			if (member === 'prototype') continue
+			return (
+				member !== 'prototype' && descriptor !== undefined && typeof descriptor.value === 'function'
+			)
+		})
+
+		for (const member of callableMembers) {
+			const descriptor = Object.getOwnPropertyDescriptor(ContractError, member)
+			if (descriptor === undefined || typeof descriptor.value !== 'function') {
+				throw new Error(`expected callable descriptor for ${member}`)
+			}
 			const answered = attempt(() => descriptor.value(authored) === true)
-			if (answered.success && answered.value) answering[answering.length] = member
+			answering.push(...(answered.success && answered.value ? [member] : []))
 		}
 
 		expect(answering).toEqual([])
@@ -671,7 +683,7 @@ describe('error recognition', () => {
 })
 
 describe('cross-pair composition', () => {
-	it('parseJSONAs round-trips a generated value through its own compiled guard', () => {
+	it('`parseJSONAs` round-trips a generated value through its own compiled guard', () => {
 		const shape = objectShape({
 			name: stringShape({ min: 1 }),
 			age: integerShape({ min: 0, max: 120 }),
@@ -687,7 +699,7 @@ describe('cross-pair composition', () => {
 		expect(parseJSONAs('{not json', contract.is)).toBeUndefined()
 	})
 
-	it('lazyOf recursive guard validates a nested tree built from contract-generated leaves', () => {
+	it('`lazyOf` validates a nested tree built from contract-generated leaves', () => {
 		const isTree: Guard<Tree<number>> = recordOf({
 			value: isNumber,
 			children: (input: unknown): input is ReadonlyArray<Tree<number>> =>
@@ -708,7 +720,7 @@ describe('the redirection instruments can report a failure', () => {
 	// the instrument a subject that IS unfaithful and requires the failing
 	// verdict, so a clean sweep above distinguishes a sound package from a blind
 	// probe.
-	it('the ownership fingerprint reports a mutable graph and an injected member', () => {
+	it('`fingerprintOwnership` reports a mutable graph and an injected member', () => {
 		const faithful = fingerprintOwnership(Object.freeze({ real: 'a' }))
 		const mutable = fingerprintOwnership({ real: 'a' })
 		const injected = fingerprintOwnership(Object.freeze({ real: 'a', ghost: 'b' }))
@@ -719,13 +731,13 @@ describe('the redirection instruments can report a failure', () => {
 		expect(faithful).not.toContain('ghost')
 	})
 
-	it('the ownership fingerprint reports a nested mutable child', () => {
+	it('`fingerprintOwnership` reports a nested mutable child', () => {
 		const shallow = Object.freeze({ child: { real: 'a' } })
 
 		expect(fingerprintOwnership(shallow)).toContain('MUTABLE')
 	})
 
-	it('every lying row installs and every control answers while it is armed', () => {
+	it('installs every lying row and answers every control while armed', () => {
 		// The liveness half, and the sole spelling of it in this file: a substitute
 		// that failed to install answers honestly, and an honest answer is exactly
 		// what the fidelity sweep above expects to see, so an unarmed row would
@@ -735,8 +747,8 @@ describe('the redirection instruments can report a failure', () => {
 		const inert: string[] = []
 		for (const row of iterateIndices(() => TERMINAL_LIES.length)) {
 			const lie = TERMINAL_LIES[row]
-			if (lie === undefined) continue
-			if (!lieIntrinsic(lie, (armed) => armed)) inert[inert.length] = lie.label
+			if (lie === undefined) throw new Error('expected lie at index')
+			inert.push(...(lieIntrinsic(lie, (armed) => armed) ? [] : [lie.label]))
 		}
 
 		expect(inert).toEqual([])
@@ -804,7 +816,8 @@ describe('the redirection instruments can report a failure', () => {
 		const labels: string[] = []
 		for (const index of iterateIndices(() => doors.length)) {
 			const door = doors[index]
-			if (door !== undefined) labels[labels.length] = door.label
+			if (door === undefined) throw new Error('expected door at index')
+			labels[labels.length] = door.label
 		}
 		for (const label of required) expect(labels).toContain(label)
 
@@ -898,7 +911,8 @@ describe('no caller-reachable member decides a membership answer', () => {
 		const wrong: string[] = []
 		for (const index of iterateIndices(() => answers.length)) {
 			const door = answers[index]
-			if (door !== undefined) appendDrift(door, 'honest', wrong)
+			if (door === undefined) throw new Error('expected door at index')
+			appendDrift(door, 'honest', wrong)
 		}
 		appendDrift(control, 'honest', wrong)
 
@@ -938,10 +952,10 @@ describe('no caller-reachable member decides a membership answer', () => {
 
 		for (const row of iterateIndices(() => lies.length)) {
 			const lie = lies[row]
-			if (lie === undefined) continue
+			if (lie === undefined) throw new Error('expected lie at index')
 			for (const index of iterateIndices(() => answers.length)) {
 				const door = answers[index]
-				if (door === undefined) continue
+				if (door === undefined) throw new Error('expected door at index')
 				replaceIntrinsic(lie[1], lie[2], lie[3], () => appendDrift(door, lie[0], drift))
 			}
 			replaceIntrinsic(lie[1], lie[2], lie[3], () => appendDrift(control, lie[0], named))
@@ -950,7 +964,7 @@ describe('no caller-reachable member decides a membership answer', () => {
 		for (const accessor of accessors) {
 			for (const index of iterateIndices(() => answers.length)) {
 				const door = answers[index]
-				if (door === undefined) continue
+				if (door === undefined) throw new Error('expected door at index')
 				replaceAccessor(
 					RegExp.prototype,
 					accessor,
@@ -983,12 +997,12 @@ describe('no caller-reachable member decides a membership answer', () => {
 
 		for (const row of iterateIndices(() => rows.length)) {
 			const member = rows[row]
-			if (member === undefined) continue
+			if (member === undefined) throw new Error('expected member at index')
 			for (const choice of iterateIndices(() => substitutes.length)) {
 				const substitute = substitutes[choice]
 				for (const index of iterateIndices(() => answers.length)) {
 					const door = answers[index]
-					if (door === undefined) continue
+					if (door === undefined) throw new Error('expected door at index')
 					replaceIntrinsic(member.target, member.key, substitute, () =>
 						appendDrift(door, member.label, drift),
 					)
@@ -1100,13 +1114,11 @@ describe('no caller-reachable member decides a membership answer', () => {
 })
 
 describe('the contract laws over shapes that carry a default', () => {
-	for (const [label, shape] of buildDefaultedVariations()) {
-		it(`hold for ${label}`, () => {
-			expect(findAgreementViolations(shape, undefined, buildDefaultCases(shape))).toEqual([])
-		})
-	}
+	it.each(buildDefaultedVariations())('holds for %s', (_label, shape) => {
+		expect(findAgreementViolations(shape, undefined, buildDefaultCases(shape))).toEqual([])
+	})
 
-	it('hold over seeded shapes whose defaults their own generators drew', () => {
+	it('holds over seeded shapes whose defaults their own generators drew', () => {
 		const shapes = Array.from({ length: 64 }, (_entry, seed) =>
 			buildDefaultedShape(seededRandom(seed)),
 		)
@@ -1117,7 +1129,7 @@ describe('the contract laws over shapes that carry a default', () => {
 		expect(violations).toEqual([])
 	})
 
-	it('reach a fill, a clean absence, and a refusal on the seeded population', () => {
+	it('reaches a fill, a clean absence, and a refusal on the seeded population', () => {
 		const shapes = Array.from({ length: 64 }, (_entry, seed) =>
 			buildDefaultedShape(seededRandom(seed)),
 		)
@@ -1139,14 +1151,14 @@ describe('the contract laws over shapes that carry a default', () => {
 		expect(readings.filter((reading) => !reading.refused).length).toBeGreaterThan(0)
 	})
 
-	it('report a violation when the guard they compare is wrong', () => {
+	it('reports a violation when the guard they compare is wrong', () => {
 		const shape = objectShape({ a: optionalShape(numberShape(), { default: 3 }) })
 		const violations = findAgreementViolations(shape, denyValue, buildDefaultCases(shape))
 
 		expect(violations.length).toBeGreaterThan(0)
 	})
 
-	it('generate only values the guard accepts', () => {
+	it('generates only values the guard accepts', () => {
 		const shapes = [
 			...buildDefaultedVariations()
 				.filter(([label]) => label !== 'a raw value')
