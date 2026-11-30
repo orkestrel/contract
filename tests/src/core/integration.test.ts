@@ -7,7 +7,51 @@
 //
 // Shared setup helpers exercise lockstep and JSON roundtrips while each case
 // retains its own public cross-module composition boundary.
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import {
+	collectMatrixOwed,
+	executeScenarios,
+	scanMatrix,
+	scanMatrixCases,
+	scanMatrixConflicts,
+	scanMatrixIdle,
+	scanMatrixSilent,
+	scanMatrixSpoken,
+	scanMatrixTransitions,
+	scanMatrixUnlisted,
+} from '@orkestrel/test'
+import { readMatrix } from '@orkestrel/test/server'
+import type { JSONSchema } from '@src/core'
+import { cloneSchema, isBoundedJSONValue, isJSONValue, rawShape } from '@src/core'
+import {
+	buildCompilerScenarios,
+	buildLazyScenarios,
+	cloneMatrixWithConflictingRow,
+	cloneMatrixWithDroppedRow,
+	cloneMatrixWithSpokenWhy,
+	cloneMatrixWithTransitionTarget,
+	collectCompilerMatrixCases,
+	collectLazyMatrixCases,
+	collectShapePassMatrixCases,
+	COMPILER_EVENTS,
+	COMPILER_GUARDS,
+	COMPILER_SPOKEN_RULES,
+	COMPILER_STATES,
+	CONTRACT_MATRIX_DIRECTORY,
+	createCompilerScenarioContext,
+	createLazyScenarioContext,
+	LAZY_EVENTS,
+	LAZY_HOSTS,
+	LAZY_INPUTS,
+	LAZY_SPOKEN_RULES,
+	LAZY_STATES,
+	SHAPE_PASS_CATEGORIES,
+	SHAPE_PASS_FLAGS,
+	SHAPE_PASS_HOSTS,
+	SHAPE_PASS_SPOKEN_RULES,
+	SHAPE_PASS_SURFACES,
+} from '../../setupServer.js'
 import { buildLawEdges, buildLawShapes, drawLawShape, perturbLawValue } from '../../setup.js'
 
 describe('generated artifact laws', () => {
@@ -1173,5 +1217,332 @@ describe('the contract laws over shapes that carry a default', () => {
 		})
 
 		expect(refused).toEqual([])
+	})
+})
+
+const MATRIX_DIRECTORY = fileURLToPath(CONTRACT_MATRIX_DIRECTORY)
+const COMPILER_MATRIX = readMatrix(MATRIX_DIRECTORY, 'compiler')
+const LAZY_MATRIX = readMatrix(MATRIX_DIRECTORY, 'lazy')
+const SHAPE_PASS_MATRIX = readMatrix(MATRIX_DIRECTORY, 'shape-pass')
+
+const COMPILER_TRANSITION_GUARDS = COMPILER_GUARDS.map((guard) => ({ guard }))
+const LAZY_TRANSITION_GUARDS = LAZY_HOSTS.flatMap((host) =>
+	LAZY_INPUTS.map((input) => ({ host, input })),
+)
+
+describe('integration — compiler lifecycle matrix', () => {
+	it('passes structural and static conflict scans across ruled and today views', () => {
+		expect(COMPILER_MATRIX.rows).toHaveLength(10)
+		expect(COMPILER_MATRIX.findings).toEqual([])
+		expect(scanMatrix(COMPILER_MATRIX)).toEqual([])
+		expect(scanMatrixConflicts(COMPILER_MATRIX.rows, 'ruled')).toEqual([])
+		expect(scanMatrixConflicts(COMPILER_MATRIX.rows, 'today')).toEqual([])
+		expect(collectMatrixOwed([COMPILER_MATRIX])).toEqual([])
+	})
+
+	it('proves state-event completeness, determinism, reachability, and zero sinks', () => {
+		expect(
+			scanMatrixTransitions(COMPILER_MATRIX, {
+				states: COMPILER_STATES,
+				events: COMPILER_EVENTS,
+				initial: ['uncompiled'],
+				terminal: ['settled', 'failed'],
+				guards: COMPILER_TRANSITION_GUARDS,
+				time: 'ruled',
+			}),
+		).toEqual([])
+		expect(
+			scanMatrixTransitions(COMPILER_MATRIX, {
+				states: COMPILER_STATES,
+				events: COMPILER_EVENTS,
+				initial: ['uncompiled'],
+				terminal: ['settled', 'failed'],
+				guards: COMPILER_TRANSITION_GUARDS,
+				time: 'today',
+			}),
+		).toEqual([])
+	})
+
+	it('covers every compiler state, event, and slot guard value', () => {
+		expect(scanMatrixUnlisted(COMPILER_MATRIX, 'from', COMPILER_STATES)).toEqual([])
+		expect(scanMatrixUnlisted(COMPILER_MATRIX, 'event', COMPILER_EVENTS)).toEqual([])
+		expect(scanMatrixUnlisted(COMPILER_MATRIX, 'guard', COMPILER_GUARDS)).toEqual([])
+	})
+
+	it('matches real ContractCompiler executions with zero silent or idle rows', () => {
+		const cases = collectCompilerMatrixCases()
+		const subjects = cases.map((entry) => entry.subject)
+
+		expect(scanMatrixCases(COMPILER_MATRIX, cases, 'today')).toEqual([])
+		expect(scanMatrixCases(COMPILER_MATRIX, cases, 'ruled')).toEqual([])
+		expect(scanMatrixSilent(COMPILER_MATRIX, subjects, 'to', 'today')).toEqual([])
+		expect(scanMatrixSilent(COMPILER_MATRIX, subjects, 'outcome', 'today')).toEqual([])
+		expect(scanMatrixIdle(COMPILER_MATRIX, subjects, 'today')).toEqual([])
+		expect(scanMatrixIdle(COMPILER_MATRIX, subjects, 'ruled')).toEqual([])
+	})
+
+	it('grounds every compiler prose rationale concept in checked condition columns', () => {
+		expect(scanMatrixSpoken(COMPILER_MATRIX, COMPILER_SPOKEN_RULES)).toEqual([])
+	})
+
+	it('executes sequential ContractCompiler transition scenarios without drift', async () => {
+		await expect(
+			executeScenarios(buildCompilerScenarios(), createCompilerScenarioContext),
+		).resolves.toBeUndefined()
+	})
+})
+
+describe('integration — lazy contract multi-door matrix', () => {
+	it('passes structural and static conflict scans across ruled and today views', () => {
+		expect(LAZY_MATRIX.rows).toHaveLength(26)
+		expect(LAZY_MATRIX.findings).toEqual([])
+		expect(scanMatrix(LAZY_MATRIX)).toEqual([])
+		expect(scanMatrixConflicts(LAZY_MATRIX.rows, 'ruled')).toEqual([])
+		expect(scanMatrixConflicts(LAZY_MATRIX.rows, 'today')).toEqual([])
+		expect(collectMatrixOwed([LAZY_MATRIX])).toEqual([])
+	})
+
+	it('proves lazy settlement completeness, determinism, reachability, and zero sinks', () => {
+		expect(
+			scanMatrixTransitions(LAZY_MATRIX, {
+				states: LAZY_STATES,
+				events: LAZY_EVENTS,
+				initial: ['pending'],
+				terminal: ['settled'],
+				guards: LAZY_TRANSITION_GUARDS,
+				time: 'ruled',
+			}),
+		).toEqual([])
+		expect(
+			scanMatrixTransitions(LAZY_MATRIX, {
+				states: LAZY_STATES,
+				events: LAZY_EVENTS,
+				initial: ['pending'],
+				terminal: ['settled'],
+				guards: LAZY_TRANSITION_GUARDS,
+				time: 'today',
+			}),
+		).toEqual([])
+	})
+
+	it('covers every lazy state, door event, host state, and input value', () => {
+		expect(scanMatrixUnlisted(LAZY_MATRIX, 'from', LAZY_STATES)).toEqual([])
+		expect(scanMatrixUnlisted(LAZY_MATRIX, 'event', LAZY_EVENTS)).toEqual([])
+		expect(scanMatrixUnlisted(LAZY_MATRIX, 'host', LAZY_HOSTS)).toEqual([])
+		expect(scanMatrixUnlisted(LAZY_MATRIX, 'input', LAZY_INPUTS)).toEqual([])
+	})
+
+	it('matches real LazyContract executions with zero silent or idle rows', () => {
+		const cases = collectLazyMatrixCases()
+		const subjects = cases.map((entry) => entry.subject)
+
+		expect(scanMatrixCases(LAZY_MATRIX, cases, 'today')).toEqual([])
+		expect(scanMatrixCases(LAZY_MATRIX, cases, 'ruled')).toEqual([])
+		expect(scanMatrixSilent(LAZY_MATRIX, subjects, 'to', 'today')).toEqual([])
+		expect(scanMatrixSilent(LAZY_MATRIX, subjects, 'outcome', 'today')).toEqual([])
+		expect(scanMatrixIdle(LAZY_MATRIX, subjects, 'today')).toEqual([])
+		expect(scanMatrixIdle(LAZY_MATRIX, subjects, 'ruled')).toEqual([])
+	})
+
+	it('grounds every lazy prose rationale concept in checked condition columns', () => {
+		expect(scanMatrixSpoken(LAZY_MATRIX, LAZY_SPOKEN_RULES)).toEqual([])
+	})
+
+	it('executes sequential LazyContract tamper and settlement scenarios cleanly', async () => {
+		await expect(
+			executeScenarios(buildLazyScenarios(), createLazyScenarioContext),
+		).resolves.toBeUndefined()
+	})
+})
+
+describe('integration — shape pass precedence and dispatch matrix', () => {
+	it('passes structural and static conflict scans across ruled and today views', () => {
+		expect(SHAPE_PASS_MATRIX.rows).toHaveLength(11)
+		expect(SHAPE_PASS_MATRIX.findings).toEqual([])
+		expect(scanMatrix(SHAPE_PASS_MATRIX)).toEqual([])
+		expect(scanMatrixConflicts(SHAPE_PASS_MATRIX.rows, 'ruled')).toEqual([])
+		expect(scanMatrixConflicts(SHAPE_PASS_MATRIX.rows, 'today')).toEqual([])
+		expect(collectMatrixOwed([SHAPE_PASS_MATRIX])).toEqual([])
+	})
+
+	it('covers every shape-pass surface, precedence flag, category, and host catalog value', () => {
+		expect(scanMatrixUnlisted(SHAPE_PASS_MATRIX, 'surface', SHAPE_PASS_SURFACES)).toEqual([])
+		expect(scanMatrixUnlisted(SHAPE_PASS_MATRIX, 'reentered', SHAPE_PASS_FLAGS)).toEqual([])
+		expect(scanMatrixUnlisted(SHAPE_PASS_MATRIX, 'structure', SHAPE_PASS_FLAGS)).toEqual([])
+		expect(scanMatrixUnlisted(SHAPE_PASS_MATRIX, 'cycle', SHAPE_PASS_FLAGS)).toEqual([])
+		expect(scanMatrixUnlisted(SHAPE_PASS_MATRIX, 'domain', SHAPE_PASS_FLAGS)).toEqual([])
+		expect(scanMatrixUnlisted(SHAPE_PASS_MATRIX, 'sealed', SHAPE_PASS_FLAGS)).toEqual([])
+		expect(scanMatrixUnlisted(SHAPE_PASS_MATRIX, 'category', SHAPE_PASS_CATEGORIES)).toEqual([])
+		expect(scanMatrixUnlisted(SHAPE_PASS_MATRIX, 'host', SHAPE_PASS_HOSTS)).toEqual([])
+	})
+
+	it('matches all 16 precedence subsets and all 18 seal-dispatch combinations cleanly', () => {
+		const cases = collectShapePassMatrixCases()
+		const subjects = cases.map((entry) => entry.subject)
+
+		expect(cases).toHaveLength(34)
+		expect(scanMatrixCases(SHAPE_PASS_MATRIX, cases, 'today')).toEqual([])
+		expect(scanMatrixCases(SHAPE_PASS_MATRIX, cases, 'ruled')).toEqual([])
+		expect(scanMatrixSilent(SHAPE_PASS_MATRIX, subjects, 'verdict', 'today')).toEqual([])
+		expect(scanMatrixIdle(SHAPE_PASS_MATRIX, subjects, 'today')).toEqual([])
+		expect(scanMatrixIdle(SHAPE_PASS_MATRIX, subjects, 'ruled')).toEqual([])
+	})
+
+	it('grounds every shape-pass prose rationale concept in checked condition columns', () => {
+		expect(scanMatrixSpoken(SHAPE_PASS_MATRIX, SHAPE_PASS_SPOKEN_RULES)).toEqual([])
+	})
+})
+
+describe('integration — matrix planted-fault negative controls', () => {
+	it('catches a dropped transition row through transition and case scanners', () => {
+		const mutated = cloneMatrixWithDroppedRow(COMPILER_MATRIX, 'compiler-1')
+		const transitionFindings = scanMatrixTransitions(mutated, {
+			states: COMPILER_STATES,
+			events: COMPILER_EVENTS,
+			initial: ['uncompiled'],
+			terminal: ['settled', 'failed'],
+			guards: COMPILER_TRANSITION_GUARDS,
+			time: 'ruled',
+		})
+		const caseFindings = scanMatrixCases(mutated, collectCompilerMatrixCases(), 'today')
+
+		expect(transitionFindings.some((finding) => finding.id.includes('uncompiled'))).toBe(true)
+		expect(caseFindings.some((finding) => finding.rule === 'outcome')).toBe(true)
+	})
+
+	it('catches a planted conflicting outcome through scanMatrix', () => {
+		const mutated = cloneMatrixWithConflictingRow(
+			LAZY_MATRIX,
+			'lazy-5',
+			'lazy-999',
+			'outcome',
+			'rejected',
+		)
+		const findings = scanMatrix(mutated)
+
+		expect(findings.some((finding) => finding.rule === 'conflict')).toBe(true)
+	})
+
+	it('catches an unlisted catalog value through scanMatrixUnlisted', () => {
+		const findings = scanMatrixUnlisted(SHAPE_PASS_MATRIX, 'host', [
+			...SHAPE_PASS_HOSTS,
+			'corrupted',
+		])
+
+		expect(findings.map((finding) => finding.id)).toEqual(['corrupted'])
+	})
+
+	it('catches an unreachable state through scanMatrixTransitions', () => {
+		const findings = scanMatrixTransitions(COMPILER_MATRIX, {
+			states: [...COMPILER_STATES, 'orphaned'],
+			events: COMPILER_EVENTS,
+			initial: ['uncompiled'],
+			terminal: ['settled', 'failed'],
+			guards: COMPILER_TRANSITION_GUARDS,
+			time: 'ruled',
+		})
+
+		expect(
+			findings.some(
+				(finding) =>
+					finding.id === 'orphaned' && finding.detail === 'state is unreachable from initial',
+			),
+		).toBe(true)
+	})
+
+	it('catches a terminal-state exit through scanMatrixTransitions', () => {
+		const mutated = cloneMatrixWithTransitionTarget(COMPILER_MATRIX, 'compiler-9', 'partial')
+		const findings = scanMatrixTransitions(mutated, {
+			states: COMPILER_STATES,
+			events: COMPILER_EVENTS,
+			initial: ['uncompiled'],
+			terminal: ['settled', 'failed'],
+			guards: COMPILER_TRANSITION_GUARDS,
+			time: 'ruled',
+		})
+
+		expect(
+			findings.some(
+				(finding) =>
+					finding.id.includes('settled') &&
+					finding.detail.includes('terminal state transitions to partial'),
+			),
+		).toBe(true)
+	})
+
+	it('catches a non-terminal deadlock sink through scanMatrixTransitions', () => {
+		const trapped = cloneMatrixWithTransitionTarget(
+			cloneMatrixWithTransitionTarget(
+				cloneMatrixWithTransitionTarget(
+					cloneMatrixWithTransitionTarget(COMPILER_MATRIX, 'compiler-7', 'partial'),
+					'compiler-8',
+					'partial',
+				),
+				'compiler-3',
+				'partial',
+			),
+			'compiler-4',
+			'partial',
+		)
+		const findings = scanMatrixTransitions(trapped, {
+			states: COMPILER_STATES,
+			events: COMPILER_EVENTS,
+			initial: ['uncompiled'],
+			terminal: ['settled', 'failed'],
+			guards: COMPILER_TRANSITION_GUARDS,
+			time: 'ruled',
+		})
+
+		expect(
+			findings.some(
+				(finding) =>
+					finding.id === 'partial' &&
+					finding.detail === 'reachable non-terminal state has no outgoing exit',
+			),
+		).toBe(true)
+	})
+
+	it('catches an ungrounded prose concept through scanMatrixSpoken', () => {
+		const mutated = cloneMatrixWithSpokenWhy(
+			COMPILER_MATRIX,
+			'compiler-1',
+			'Triggers reentry without reading guard.',
+		)
+		const findings = scanMatrixSpoken(mutated, COMPILER_SPOKEN_RULES)
+
+		expect(
+			findings.some((finding) => finding.id === 'compiler-1' && finding.rule === 'condition'),
+		).toBe(true)
+	})
+})
+
+describe('integration — non-throwing Array.prototype.pop resistance', () => {
+	it('survives non-throwing Array.prototype.pop replacement across validation, cloning, and JSON checks', () => {
+		const raw = rawShape({ type: 'object', properties: { a: { type: 'string' } } })
+		const sample = { a: [1, { b: true }] }
+		const schemaInput: JSONSchema = {
+			type: 'object',
+			properties: { list: { type: 'array', items: { type: 'number' } } },
+		}
+		const observed = replaceIntrinsic(
+			Array.prototype,
+			'pop',
+			() => undefined,
+			() => ({
+				validated: validateShape(raw),
+				contractOk: createContract(raw).is({ a: 'hi' }),
+				clonedSchema: cloneSchema(schemaInput),
+				clonedJson: cloneJSONValue(sample),
+				jsonValid: isJSONValue(sample),
+				boundedJsonValid: isBoundedJSONValue(sample),
+			}),
+		)
+
+		expect(observed.validated).toBeUndefined()
+		expect(observed.contractOk).toBe(true)
+		expect(observed.clonedSchema).toEqual(schemaInput)
+		expect(observed.clonedJson).toEqual(sample)
+		expect(observed.jsonValid).toBe(true)
+		expect(observed.boundedJsonValid).toBe(true)
 	})
 })

@@ -5,6 +5,7 @@
 // rather than through the module under proof, so a seam that stopped crossing a
 // realm boundary — or stopped collecting — reports here.
 import type { BenchRecord } from './setupServer.js'
+import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
 import { cpus } from 'node:os'
 import { join } from 'node:path'
@@ -12,10 +13,22 @@ import { runInNewContext } from 'node:vm'
 import { isMainThread } from 'node:worker_threads'
 import * as core from '@src/core'
 import {
+	buildCompilerScenarios,
+	buildLazyScenarios,
+	cloneMatrixWithConflictingRow,
+	cloneMatrixWithDroppedRow,
+	cloneMatrixWithSpokenWhy,
+	cloneMatrixWithTransitionTarget,
+	collectCompilerMatrixCases,
+	collectLazyMatrixCases,
+	collectShapePassMatrixCases,
+	CONTRACT_MATRIX_DIRECTORY,
+	createCompilerScenarioContext,
 	createForeignPrototype,
 	createForeignRecord,
 	createForeignRegExp,
 	createForeignStringShape,
+	createLazyScenarioContext,
 	requestWeakReferenceCollection,
 	computeBlobHash,
 	computeOtherLoad,
@@ -28,8 +41,8 @@ import {
 	readHostTimes,
 	writeBenchRecord,
 } from './setupServer.js'
-import { createRecorder } from '@orkestrel/test'
-import { createScratch } from '@orkestrel/test/server'
+import { createRecorder, executeScenarios } from '@orkestrel/test'
+import { createScratch, readMatrix } from '@orkestrel/test/server'
 import { describe, expect, it } from 'vitest'
 
 describe('foreign realm sources', () => {
@@ -323,5 +336,53 @@ describe('combinator bench seams', () => {
 		} finally {
 			scratch.destroy()
 		}
+	})
+})
+
+describe('matrix verification helpers', () => {
+	it('collects distinct cases for compiler, lazy, and shape-pass matrices', () => {
+		const compilerCases = collectCompilerMatrixCases()
+		const lazyCases = collectLazyMatrixCases()
+		const shapePassCases = collectShapePassMatrixCases()
+
+		expect(compilerCases.length).toBeGreaterThanOrEqual(14)
+		expect(lazyCases.length).toBe(48)
+		expect(shapePassCases.length).toBe(34)
+	})
+
+	it('executes sequential compiler and lazy scenario tables against fresh contexts', async () => {
+		await expect(
+			executeScenarios(buildCompilerScenarios(), createCompilerScenarioContext),
+		).resolves.toBeUndefined()
+		await expect(
+			executeScenarios(buildLazyScenarios(), createLazyScenarioContext),
+		).resolves.toBeUndefined()
+	})
+
+	it('clones matrices with dropped, conflicting, retargeted, and spoken mutations without touching the original', () => {
+		const matrix = readMatrix(fileURLToPath(CONTRACT_MATRIX_DIRECTORY), 'compiler')
+		const originalCount = matrix.rows.length
+		const dropped = cloneMatrixWithDroppedRow(matrix, 'compiler-1')
+		const conflicting = cloneMatrixWithConflictingRow(
+			matrix,
+			'compiler-1',
+			'compiler-999',
+			'to',
+			'settled',
+		)
+		const retargeted = cloneMatrixWithTransitionTarget(matrix, 'compiler-9', 'uncompiled')
+		const spoken = cloneMatrixWithSpokenWhy(matrix, 'compiler-1', 'Updated spoken rationale.')
+
+		expect(matrix.rows).toHaveLength(originalCount)
+		expect(dropped.rows).toHaveLength(originalCount - 1)
+		expect(conflicting.rows).toHaveLength(originalCount + 1)
+		expect(
+			retargeted.rows
+				.find((row) => row.id === 'compiler-9')
+				?.outcomes.find((outcome) => outcome.key === 'to')?.value,
+		).toBe('uncompiled')
+		expect(spoken.rows.find((row) => row.id === 'compiler-1')?.why).toBe(
+			'Updated spoken rationale.',
+		)
 	})
 })

@@ -23,8 +23,29 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { setFlagsFromString } from 'node:v8'
 import { isMainThread } from 'node:worker_threads'
+import type { Matrix, MatrixCase, MatrixValue, StateScenario } from '@orkestrel/test'
+import { filterMatrixDistinct, requireValue } from '@orkestrel/test'
+import type { ContractError, ContractInterface, ContractShape, StringShape } from '@src/core'
 import * as core from '@src/core'
-import { isFunction, objectOf } from '@src/core'
+import {
+	attempt,
+	ContractCompiler,
+	createContract,
+	isContractError,
+	isFunction,
+	objectOf,
+	objectShape,
+	optionalShape,
+	ShapeValidator,
+	stringShape,
+} from '@src/core'
+import {
+	captureContractError,
+	ObservedShape,
+	pollutePrototypeData,
+	ReentrantShape,
+	replaceIntrinsic,
+} from './setup.js'
 
 /**
  * Requests collection of weakly referenced objects from the real V8 collector.
@@ -524,4 +545,831 @@ export async function measureCell(
 	})
 	if (cell.record !== undefined) writeBenchRecord(cell.record, record)
 	return record
+}
+
+/** Resolves the workspace directory holding Markdown decision matrices. */
+export const CONTRACT_MATRIX_DIRECTORY: URL = new URL('./fixtures/matrices', import.meta.url)
+
+/** Lists every observable lifecycle state modeled in `compiler.md`. */
+export const COMPILER_STATES: readonly string[] = Object.freeze([
+	'uncompiled',
+	'partial',
+	'settled',
+	'failed',
+])
+
+/** Lists every transition event modeled in `compiler.md`. */
+export const COMPILER_EVENTS: readonly string[] = Object.freeze([
+	'readSingle',
+	'readContract',
+	'reenter',
+	'fault',
+])
+
+/** Lists every slot-completion guard modeled in `compiler.md`. */
+export const COMPILER_GUARDS: readonly string[] = Object.freeze([
+	'pendingMore',
+	'pendingLast',
+	'cached',
+])
+
+/** Maps domain concepts in `compiler.md` `why` prose to the condition columns that ground them. */
+export const COMPILER_SPOKEN_RULES: ReadonlyArray<
+	readonly [pattern: RegExp, fields: readonly string[]]
+> = Object.freeze([
+	[/\bguard\b/iu, ['guard']],
+	[/\breentering\b/iu, ['event']],
+	[/\bonce settled\b/iu, ['from']],
+	[/\bonce failed\b/iu, ['from']],
+])
+
+/** Lists every settlement state modeled in `lazy.md`. */
+export const LAZY_STATES: readonly string[] = Object.freeze(['pending', 'settled'])
+
+/** Lists every public door modeled as an event in `lazy.md`. */
+export const LAZY_EVENTS: readonly string[] = Object.freeze([
+	'is',
+	'parse',
+	'audit',
+	'explain',
+	'generate',
+	'own',
+])
+
+/** Lists every host integrity state modeled in `lazy.md`. */
+export const LAZY_HOSTS: readonly string[] = Object.freeze(['clean', 'tampered'])
+
+/** Lists every input validity state modeled in `lazy.md`. */
+export const LAZY_INPUTS: readonly string[] = Object.freeze(['valid', 'invalid'])
+
+/** Maps domain concepts in `lazy.md` `why` prose to the condition columns that ground them. */
+export const LAZY_SPOKEN_RULES: ReadonlyArray<
+	readonly [pattern: RegExp, fields: readonly string[]]
+> = Object.freeze([
+	[/\btampered host\b/iu, ['host']],
+	[/\bclean host\b/iu, ['host']],
+	[/\bvalid input\b|\binvalid input\b/iu, ['input']],
+	[/\bpending\b|\bonce settled\b/iu, ['from']],
+])
+
+/** Lists every surface modeled in `shape-pass.md`. */
+export const SHAPE_PASS_SURFACES: readonly string[] = Object.freeze(['precedence', 'dispatch'])
+
+/** Lists every binary fault-presence flag modeled in `shape-pass.md`. */
+export const SHAPE_PASS_FLAGS: readonly string[] = Object.freeze(['yes', 'no'])
+
+/** Lists every root shape category modeled in `shape-pass.md`. */
+export const SHAPE_PASS_CATEGORIES: readonly string[] = Object.freeze([
+	'composite',
+	'leaf',
+	'optional',
+])
+
+/** Lists every host state modeled in `shape-pass.md`. */
+export const SHAPE_PASS_HOSTS: readonly string[] = Object.freeze(['clean', 'polluted', 'tampered'])
+
+/** Maps domain concepts in `shape-pass.md` `why` prose to the condition columns that ground them. */
+export const SHAPE_PASS_SPOKEN_RULES: ReadonlyArray<
+	readonly [pattern: RegExp, fields: readonly string[]]
+> = Object.freeze([
+	[/\breentry\b/iu, ['reentered']],
+	[/\bstructural fault\b/iu, ['structure']],
+	[/\bcycle fault\b/iu, ['cycle']],
+	[/\binvalid leaf\b/iu, ['domain']],
+	[/\bpolluted host\b|\btampered host\b|\bclean host\b/iu, ['host']],
+	[/\boptional shapes\b/iu, ['category']],
+])
+
+type CompilerRootKey =
+	| 'schema'
+	| 'guard'
+	| 'parser'
+	| 'auditor'
+	| 'reporter'
+	| 'generator'
+	| 'owner'
+
+const COMPILER_ROOT_KEYS: readonly CompilerRootKey[] = Object.freeze([
+	'schema',
+	'guard',
+	'parser',
+	'auditor',
+	'reporter',
+	'generator',
+	'owner',
+])
+
+const RETURN_UNDEFINED = (): undefined => undefined
+
+function readCompilerRoot<S extends ContractShape>(
+	compiler: ContractCompiler<S>,
+	key: CompilerRootKey,
+): unknown {
+	switch (key) {
+		case 'schema':
+			return compiler.schema
+		case 'guard':
+			return compiler.guard
+		case 'parser':
+			return compiler.parser
+		case 'auditor':
+			return compiler.auditor
+		case 'reporter':
+			return compiler.reporter
+		case 'generator':
+			return compiler.generator
+		case 'owner':
+			return compiler.owner
+	}
+}
+
+function classifyCompilerFailure(error: unknown, prior?: ContractError): string {
+	if (!isContractError(error)) throw new Error(`Expected ContractError: ${String(error)}`)
+	if (prior !== undefined && error === prior) return 'terminalError'
+	if (error.message.includes('may not be reentered')) return 'reentryError'
+	return 'compileError'
+}
+
+function observeSettledReads(
+	shape: ObservedShape,
+	compiler: ContractCompiler<StringShape>,
+): boolean {
+	shape.clear()
+	const bundle = compiler.contract
+	return (
+		compiler.schema === bundle.schema &&
+		compiler.guard === bundle.is &&
+		compiler.parser === bundle.parse &&
+		compiler.auditor === bundle.audit &&
+		compiler.reporter === bundle.explain &&
+		compiler.generator === bundle.generate &&
+		compiler.owner === bundle.own &&
+		shape.reads === 0
+	)
+}
+
+function runCompilerPartialLast(): MatrixCase {
+	const observed = new ObservedShape()
+	const compiler = new ContractCompiler(observed.shape)
+	for (const key of COMPILER_ROOT_KEYS.slice(0, 6)) {
+		readCompilerRoot(compiler, key)
+	}
+	const seventh = compiler.owner
+	const settled = isFunction(seventh) && observeSettledReads(observed, compiler)
+	return {
+		label: 'partial/readSingle/pendingLast',
+		subject: { from: 'partial', event: 'readSingle', guard: 'pendingLast' },
+		observed: { to: settled ? 'settled' : 'partial', outcome: settled ? 'settled' : 'incomplete' },
+	}
+}
+
+function runCompilerPartialBundle(): MatrixCase {
+	const observed = new ObservedShape()
+	const compiler = new ContractCompiler(observed.shape)
+	const cachedSchema = compiler.schema
+	const bundle = compiler.contract
+	const settled = bundle.schema === cachedSchema && observeSettledReads(observed, compiler)
+	return {
+		label: 'partial/readContract',
+		subject: { from: 'partial', event: 'readContract', guard: 'pendingMore' },
+		observed: { to: settled ? 'settled' : 'partial', outcome: settled ? 'settled' : 'incomplete' },
+	}
+}
+
+function runCompilerSettledCase(event: string): MatrixCase {
+	const holder: { armed: boolean; reads: number; compiler?: ContractCompiler<StringShape> } = {
+		armed: false,
+		reads: 0,
+	}
+	const shape: StringShape = { category: 'string' }
+	Object.defineProperty(shape, 'pattern', {
+		configurable: true,
+		enumerable: true,
+		get: () => {
+			if (holder.armed) {
+				holder.reads += 1
+				void holder.compiler?.schema
+			}
+			return Object.freeze(/^[a-z]+$/)
+		},
+	})
+	const settledShape = new ObservedShape()
+	const compiler = new ContractCompiler(settledShape.shape)
+	const reentrantCompiler = new ContractCompiler(shape)
+	holder.compiler = reentrantCompiler
+	const bundle = compiler.contract
+	const reentrantBundle = reentrantCompiler.contract
+	settledShape.clear()
+	holder.armed = true
+
+	if (event === 'readSingle') {
+		const same = compiler.schema === bundle.schema && settledShape.reads === 0
+		return {
+			label: `settled/${event}`,
+			subject: { from: 'settled', event, guard: 'cached' },
+			observed: { to: 'settled', outcome: same ? 'cached' : 'rebuilt' },
+		}
+	}
+	if (event === 'readContract') {
+		const same = compiler.contract === bundle && settledShape.reads === 0
+		return {
+			label: `settled/${event}`,
+			subject: { from: 'settled', event, guard: 'cached' },
+			observed: { to: 'settled', outcome: same ? 'cached' : 'rebuilt' },
+		}
+	}
+	if (event === 'reenter') {
+		const cachedGuard = reentrantCompiler.guard
+		const intact = cachedGuard === reentrantBundle.is && holder.reads === 0
+		return {
+			label: `settled/${event}`,
+			subject: { from: 'settled', event, guard: 'cached' },
+			observed: { to: 'settled', outcome: intact ? 'cached' : 'reentered' },
+		}
+	}
+	const cachedParser = compiler.parser
+	const stable =
+		cachedParser === bundle.parse && isFunction(cachedParser) && settledShape.reads === 0
+	return {
+		label: `settled/${event}`,
+		subject: { from: 'settled', event, guard: 'cached' },
+		observed: { to: 'settled', outcome: stable ? 'cached' : 'faulted' },
+	}
+}
+
+function runCompilerFailedCase(event: string): MatrixCase {
+	const compiler = new ContractCompiler<ContractShape>({
+		category: 'object',
+		properties: {
+			a: { category: 'optional', inner: { category: 'number', min: 0 }, default: -5 },
+		},
+	})
+	const initial = captureContractError(() => compiler.schema)
+	const replay =
+		event === 'readContract'
+			? captureContractError(() => compiler.contract)
+			: captureContractError(() =>
+					readCompilerRoot(
+						compiler,
+						event === 'readSingle' ? 'schema' : event === 'reenter' ? 'guard' : 'parser',
+					),
+				)
+	return {
+		label: `failed/${event}`,
+		subject: { from: 'failed', event, guard: 'cached' },
+		observed: { to: 'failed', outcome: classifyCompilerFailure(replay, initial) },
+	}
+}
+
+/** Collects real `ContractCompiler` `MatrixCase` executions across every rule in `compiler.md`. */
+export function collectCompilerMatrixCases(): readonly MatrixCase[] {
+	const uncompiledSingleCompiler = new ContractCompiler<ContractShape>({ category: 'string' })
+	const firstSchema = uncompiledSingleCompiler.schema
+	const uncompiledSingle: MatrixCase = {
+		label: 'uncompiled/readSingle',
+		subject: { from: 'uncompiled', event: 'readSingle', guard: 'pendingMore' },
+		observed: {
+			to: firstSchema.type === 'string' ? 'partial' : 'failed',
+			outcome: 'compiled',
+		},
+	}
+
+	const uncompiledContractObserved = new ObservedShape()
+	const uncompiledContractCompiler = new ContractCompiler(uncompiledContractObserved.shape)
+	void uncompiledContractCompiler.contract
+	const uncompiledContract: MatrixCase = {
+		label: 'uncompiled/readContract',
+		subject: { from: 'uncompiled', event: 'readContract', guard: 'pendingMore' },
+		observed: {
+			to: observeSettledReads(uncompiledContractObserved, uncompiledContractCompiler)
+				? 'settled'
+				: 'partial',
+			outcome: 'settled',
+		},
+	}
+
+	const holder: { compiler?: ContractCompiler<StringShape> } = {}
+	const reentrant = new ReentrantShape(() => holder.compiler?.schema)
+	holder.compiler = new ContractCompiler(reentrant.shape)
+	const reentryThrown = captureContractError(() => holder.compiler?.guard)
+	const uncompiledReenter: MatrixCase = {
+		label: 'uncompiled/reenter',
+		subject: { from: 'uncompiled', event: 'reenter', guard: 'pendingMore' },
+		observed: {
+			to:
+				captureContractError(() => holder.compiler?.contract) === reentryThrown
+					? 'failed'
+					: 'partial',
+			outcome: classifyCompilerFailure(reentryThrown),
+		},
+	}
+
+	const faultyCompiler = new ContractCompiler<ContractShape>({
+		category: 'object',
+		properties: {
+			a: { category: 'optional', inner: { category: 'number', min: 0 }, default: -5 },
+		},
+	})
+	const faultThrown = captureContractError(() => faultyCompiler.schema)
+	const uncompiledFault: MatrixCase = {
+		label: 'uncompiled/fault',
+		subject: { from: 'uncompiled', event: 'fault', guard: 'pendingMore' },
+		observed: {
+			to:
+				captureContractError(() => faultyCompiler.contract) === faultThrown ? 'failed' : 'partial',
+			outcome: classifyCompilerFailure(faultThrown),
+		},
+	}
+
+	const cachedCompiler = new ContractCompiler<ContractShape>({ category: 'string' })
+	const cachedBefore = cachedCompiler.schema
+	const cachedAfter = cachedCompiler.schema
+	const partialCached: MatrixCase = {
+		label: 'partial/readSingle/cached',
+		subject: { from: 'partial', event: 'readSingle', guard: 'cached' },
+		observed: { to: 'partial', outcome: cachedBefore === cachedAfter ? 'cached' : 'compiled' },
+	}
+
+	const nextCompiler = new ContractCompiler<ContractShape>({ category: 'string' })
+	void nextCompiler.schema
+	const partialMore: MatrixCase = {
+		label: 'partial/readSingle/pendingMore',
+		subject: { from: 'partial', event: 'readSingle', guard: 'pendingMore' },
+		observed: { to: 'partial', outcome: isFunction(nextCompiler.guard) ? 'compiled' : 'cached' },
+	}
+
+	return filterMatrixDistinct([
+		uncompiledSingle,
+		uncompiledContract,
+		uncompiledReenter,
+		uncompiledFault,
+		partialCached,
+		partialMore,
+		runCompilerPartialLast(),
+		runCompilerPartialBundle(),
+		...COMPILER_EVENTS.map((event) => runCompilerSettledCase(event)),
+		...COMPILER_EVENTS.map((event) => runCompilerFailedCase(event)),
+	])
+}
+
+/** Describes the stateful context used by sequential `ContractCompiler` scenarios. */
+export interface CompilerScenarioContext {
+	readonly shape: ObservedShape
+	readonly compiler: ContractCompiler<StringShape>
+	readonly errors: ContractError[]
+	readonly cachedSchemas: Array<ContractInterface<unknown>['schema']>
+}
+
+/** Creates a fresh sequential scenario context wrapping a live `ContractCompiler`. */
+export function createCompilerScenarioContext(): CompilerScenarioContext {
+	const shape = new ObservedShape()
+	return {
+		shape,
+		compiler: new ContractCompiler(shape.shape),
+		errors: [],
+		cachedSchemas: [],
+	}
+}
+
+/** Lists sequential `StateScenario` paths exercising real `ContractCompiler` transitions. */
+export function buildCompilerScenarios(): ReadonlyArray<
+	StateScenario<string, string, CompilerScenarioContext>
+> {
+	return [
+		{
+			transition: {
+				name: 'single read enters partial',
+				from: 'uncompiled',
+				event: 'readSingle',
+				to: 'partial',
+			},
+			arrange: () => {},
+			act: (context) => {
+				context.cachedSchemas.push(context.compiler.schema)
+			},
+			assert: (context) => {
+				if (context.cachedSchemas[0]?.type !== 'string') {
+					throw new Error('Expected string schema on initial partial read')
+				}
+			},
+		},
+		{
+			transition: {
+				name: 'final seventh read settles compiler and releases source',
+				from: 'partial',
+				event: 'readSingle',
+				to: 'settled',
+			},
+			arrange: (context) => {
+				context.cachedSchemas.push(context.compiler.schema)
+				void context.compiler.guard
+				void context.compiler.parser
+				void context.compiler.auditor
+				void context.compiler.reporter
+				void context.compiler.generator
+			},
+			act: (context) => {
+				void context.compiler.owner
+			},
+			assert: (context) => {
+				if (!observeSettledReads(context.shape, context.compiler)) {
+					throw new Error('Expected settled compiler to preserve identity with zero re-reads')
+				}
+			},
+		},
+		{
+			transition: {
+				name: 'contract read settles from uncompiled',
+				from: 'uncompiled',
+				event: 'readContract',
+				to: 'settled',
+			},
+			arrange: () => {},
+			act: (context) => {
+				void context.compiler.contract
+			},
+			assert: (context) => {
+				if (!observeSettledReads(context.shape, context.compiler)) {
+					throw new Error('Expected contract read to settle all roots without re-reads')
+				}
+			},
+		},
+		{
+			transition: {
+				name: 'default mismatch settles permanently in failed',
+				from: 'uncompiled',
+				event: 'fault',
+				to: 'failed',
+			},
+			arrange: () => {},
+			act: (context) => {
+				const faulty = new ContractCompiler<ContractShape>({
+					category: 'object',
+					properties: {
+						a: { category: 'optional', inner: { category: 'number', min: 0 }, default: -5 },
+					},
+				})
+				context.errors.push(captureContractError(() => faulty.schema))
+				context.errors.push(captureContractError(() => faulty.contract))
+			},
+			assert: (context) => {
+				const first = context.errors[0]
+				const second = context.errors[1]
+				if (first === undefined || first !== second || first.code !== 'structure') {
+					throw new Error('Expected identical terminal ContractError across failed compiler reads')
+				}
+			},
+		},
+	]
+}
+
+function buildLazyTarget(): ContractInterface<{ readonly name: string }> {
+	return createContract(objectShape({ name: stringShape({ min: 1 }) }))
+}
+
+function invokeLazyDoor(
+	contract: ContractInterface<{ readonly name: string }>,
+	event: string,
+	inputValue: { readonly name: string },
+): string {
+	switch (event) {
+		case 'is':
+			return contract.is(inputValue) ? 'accepted' : 'rejected'
+		case 'parse':
+			return contract.parse(inputValue) === undefined ? 'omitted' : 'parsed'
+		case 'audit': {
+			const result = attempt(() => contract.audit(inputValue))
+			if (!result.success) {
+				if (isContractError(result.error) && result.error.code === 'structure') {
+					return 'throwsStructure'
+				}
+				throw new Error(`Unexpected audit error: ${String(result.error)}`)
+			}
+			return result.value.length === 0 ? 'clean' : 'faults'
+		}
+		case 'explain': {
+			const result = attempt(() => contract.explain(inputValue))
+			if (!result.success) {
+				if (isContractError(result.error) && result.error.code === 'structure') {
+					return 'throwsStructure'
+				}
+				throw new Error(`Unexpected explain error: ${String(result.error)}`)
+			}
+			return result.value.length === 0 ? 'clean' : 'faults'
+		}
+		case 'generate': {
+			const result = attempt(() => contract.generate())
+			if (!result.success) {
+				if (isContractError(result.error) && result.error.code === 'structure') {
+					return 'throwsStructure'
+				}
+				throw new Error(`Unexpected generate error: ${String(result.error)}`)
+			}
+			return contract.is(result.value) ? 'generated' : 'invalidGenerated'
+		}
+		case 'own': {
+			const result = contract.own(inputValue)
+			if (result.success) return 'admitted'
+			return result.error.cause !== undefined && result.error.faults.length === 0
+				? 'refusalCause'
+				: 'refusalFaults'
+		}
+		default:
+			throw new Error(`Unknown lazy door event: ${event}`)
+	}
+}
+
+function runSingleLazyCase(
+	from: 'pending' | 'settled',
+	event: string,
+	host: 'clean' | 'tampered',
+	input: 'valid' | 'invalid',
+): MatrixCase {
+	const contract = buildLazyTarget()
+	if (from === 'settled') contract.is({ name: 'Ada' })
+	const sample = input === 'valid' ? { name: 'Ada' } : { name: '' }
+	const outcome =
+		host === 'tampered'
+			? replaceIntrinsic(Array.prototype, 'pop', RETURN_UNDEFINED, () =>
+					invokeLazyDoor(contract, event, sample),
+				)
+			: invokeLazyDoor(contract, event, sample)
+	const to =
+		from === 'settled'
+			? 'settled'
+			: host === 'clean'
+				? 'settled'
+				: replaceIntrinsic(Array.prototype, 'pop', RETURN_UNDEFINED, () =>
+							contract.is({ name: 'Ada' }),
+					  )
+					? 'settled'
+					: 'pending'
+	return {
+		label: `${from}/${event}/${host}/${input}`,
+		subject: { from, event, host, input },
+		observed: { to, outcome },
+	}
+}
+
+/** Collects real `LazyContract` `MatrixCase` executions across every rule in `lazy.md`. */
+export function collectLazyMatrixCases(): readonly MatrixCase[] {
+	const fromStates: ReadonlyArray<'pending' | 'settled'> = ['pending', 'settled']
+	const hosts: ReadonlyArray<'clean' | 'tampered'> = ['clean', 'tampered']
+	const inputs: ReadonlyArray<'valid' | 'invalid'> = ['valid', 'invalid']
+	const cases = fromStates.flatMap((from) =>
+		hosts.flatMap((host) =>
+			LAZY_EVENTS.flatMap((event) =>
+				inputs.map((input) => runSingleLazyCase(from, event, host, input)),
+			),
+		),
+	)
+	return filterMatrixDistinct(cases)
+}
+
+/** Describes the stateful context used by sequential `LazyContract` scenarios. */
+export interface LazyScenarioContext {
+	readonly contract: ContractInterface<{ readonly name: string }>
+	readonly outcomes: string[]
+}
+
+/** Creates a fresh sequential scenario context wrapping a lazy `createContract` bundle. */
+export function createLazyScenarioContext(): LazyScenarioContext {
+	return { contract: buildLazyTarget(), outcomes: [] }
+}
+
+/** Lists sequential `StateScenario` paths proving `LazyContract` tamper suspension, settlement, and stability. */
+export function buildLazyScenarios(): ReadonlyArray<
+	StateScenario<string, string, LazyScenarioContext>
+> {
+	return [
+		{
+			transition: {
+				name: 'tampered pending is stays pending',
+				from: 'pending',
+				event: 'is',
+				to: 'pending',
+			},
+			arrange: () => {},
+			act: (context) => {
+				const answer = replaceIntrinsic(Array.prototype, 'pop', RETURN_UNDEFINED, () =>
+					context.contract.is({ name: 'Ada' }),
+				)
+				context.outcomes.push(String(answer))
+			},
+			assert: (context) => {
+				if (context.outcomes[0] !== 'false' || !context.contract.is({ name: 'Ada' })) {
+					throw new Error(
+						'Expected tampered pending door to stay pending and later recover cleanly',
+					)
+				}
+			},
+		},
+		{
+			transition: {
+				name: 'clean pending own settles contract',
+				from: 'pending',
+				event: 'own',
+				to: 'settled',
+			},
+			arrange: () => {},
+			act: (context) => {
+				const result = context.contract.own({ name: 'Ada' })
+				context.outcomes.push(String(result.success))
+			},
+			assert: (context) => {
+				const duringTamper = replaceIntrinsic(Array.prototype, 'pop', RETURN_UNDEFINED, () =>
+					context.contract.is({ name: 'Ada' }),
+				)
+				if (context.outcomes[0] !== 'true' || !duringTamper) {
+					throw new Error('Expected settled bundle to stay usable even if host is tampered later')
+				}
+			},
+		},
+	]
+}
+
+function runPrecedenceCombination(
+	reentered: 'yes' | 'no',
+	structure: 'yes' | 'no',
+	cycle: 'yes' | 'no',
+	domain: 'yes' | 'no',
+): MatrixCase {
+	const holder: { validator?: ShapeValidator } = {}
+	const props: Record<string, unknown> = {}
+	if (reentered === 'yes') {
+		const node: Record<string, unknown> = { category: 'string' }
+		Object.defineProperty(node, 'pattern', {
+			configurable: true,
+			enumerable: true,
+			get: () => {
+				attempt(() => holder.validator?.validate())
+				return Object.freeze(/^[a-z]+$/)
+			},
+		})
+		props.reentered = node
+	}
+	if (domain === 'yes') props.domain = { category: 'number', min: 5, max: 1 }
+	if (cycle === 'yes') {
+		const selfNode: Record<string, unknown> = { category: 'array' }
+		selfNode.items = selfNode
+		props.cycle = selfNode
+	}
+	if (structure === 'yes') props.structure = null
+	if (reentered === 'no' && structure === 'no' && cycle === 'no' && domain === 'no') {
+		props.valid = { category: 'string' }
+	}
+	const root = Object.defineProperty({ category: 'object' }, 'properties', {
+		configurable: true,
+		enumerable: true,
+		value: props,
+	})
+	const validator = new ShapeValidator(root)
+	holder.validator = validator
+	const result = attempt(() => validator.validate())
+	const verdict = result.success
+		? 'valid'
+		: isContractError(result.error)
+			? result.error.message.includes('may not be reentered')
+				? 'poison'
+				: result.error.code === 'structure'
+					? 'structure'
+					: result.error.code === 'cycle'
+						? 'cycle'
+						: 'domain'
+			: 'unknown'
+	return {
+		label: `precedence/${reentered}/${structure}/${cycle}/${domain}`,
+		subject: { surface: 'precedence', reentered, structure, cycle, domain },
+		observed: { verdict },
+	}
+}
+
+function executeDispatchProbe(
+	shape: ContractShape,
+	category: 'composite' | 'leaf' | 'optional',
+): string {
+	const created = attempt(() => createContract(shape))
+	if (!created.success) return 'refused'
+	const sample = category === 'composite' ? { name: 'Ada' } : 'Ada'
+	const acceptedUnderTamper = replaceIntrinsic(Array.prototype, 'pop', RETURN_UNDEFINED, () =>
+		created.value.is(sample),
+	)
+	return acceptedUnderTamper ? 'eager' : 'lazy'
+}
+
+function runDispatchCombination(
+	sealed: 'yes' | 'no',
+	category: 'composite' | 'leaf' | 'optional',
+	host: 'clean' | 'polluted' | 'tampered',
+): MatrixCase {
+	const leafSealed = stringShape()
+	const compositeSealed = objectShape({ name: leafSealed })
+	const optionalSealed = optionalShape(leafSealed)
+	const shape: ContractShape =
+		sealed === 'yes'
+			? category === 'composite'
+				? compositeSealed
+				: category === 'leaf'
+					? leafSealed
+					: optionalSealed
+			: category === 'composite'
+				? { category: 'object', properties: { name: { category: 'string' } } }
+				: category === 'leaf'
+					? { category: 'string' }
+					: { category: 'optional', inner: { category: 'string' } }
+
+	const verdict =
+		host === 'clean'
+			? executeDispatchProbe(shape, category)
+			: host === 'tampered'
+				? replaceIntrinsic(Array.prototype, 'pop', RETURN_UNDEFINED, () =>
+						executeDispatchProbe(shape, category),
+					)
+				: pollutePrototypeData('min', 'bad', () => executeDispatchProbe(shape, category))
+
+	return {
+		label: `dispatch/${sealed}/${category}/${host}`,
+		subject: { surface: 'dispatch', sealed, category, host },
+		observed: { verdict },
+	}
+}
+
+/** Collects real `ShapePass` precedence (16) and seal-dispatch (18) `MatrixCase` records. */
+export function collectShapePassMatrixCases(): readonly MatrixCase[] {
+	const flags: ReadonlyArray<'yes' | 'no'> = ['yes', 'no']
+	const categories: ReadonlyArray<'composite' | 'leaf' | 'optional'> = [
+		'composite',
+		'leaf',
+		'optional',
+	]
+	const hosts: ReadonlyArray<'clean' | 'polluted' | 'tampered'> = ['clean', 'polluted', 'tampered']
+	const precedence = flags.flatMap((reentered) =>
+		flags.flatMap((structure) =>
+			flags.flatMap((cycle) =>
+				flags.map((domain) => runPrecedenceCombination(reentered, structure, cycle, domain)),
+			),
+		),
+	)
+	const dispatch = flags.flatMap((sealed) =>
+		categories.flatMap((category) =>
+			hosts.map((host) => runDispatchCombination(sealed, category, host)),
+		),
+	)
+	return filterMatrixDistinct([...precedence, ...dispatch])
+}
+
+/** Clones a matrix with the named row removed for negative-control testing. */
+export function cloneMatrixWithDroppedRow(matrix: Matrix, id: string): Matrix {
+	return {
+		...matrix,
+		rows: matrix.rows.filter((row) => row.id !== id),
+	}
+}
+
+/** Clones a matrix with a duplicated row carrying a conflicting outcome value. */
+export function cloneMatrixWithConflictingRow(
+	matrix: Matrix,
+	sourceId: string,
+	duplicateId: string,
+	key: string,
+	value: MatrixValue,
+): Matrix {
+	const source = requireValue(
+		matrix.rows.find((row) => row.id === sourceId),
+		`Missing matrix row: ${sourceId}`,
+	)
+	const conflicting = {
+		...source,
+		id: duplicateId,
+		outcomes: source.outcomes.map((outcome) => (outcome.key === key ? { key, value } : outcome)),
+	}
+	return {
+		...matrix,
+		rows: [...matrix.rows, conflicting],
+	}
+}
+
+/** Clones a matrix with one row's `to` transition target rewritten. */
+export function cloneMatrixWithTransitionTarget(matrix: Matrix, id: string, to: string): Matrix {
+	return {
+		...matrix,
+		rows: matrix.rows.map((row) =>
+			row.id === id
+				? {
+						...row,
+						outcomes: row.outcomes.map((outcome) =>
+							outcome.key === 'to' ? { key: 'to', value: to } : outcome,
+						),
+					}
+				: row,
+		),
+	}
+}
+
+/** Clones a matrix with one row's `why` rationale rewritten. */
+export function cloneMatrixWithSpokenWhy(matrix: Matrix, id: string, why: string): Matrix {
+	return {
+		...matrix,
+		rows: matrix.rows.map((row) => (row.id === id ? { ...row, why } : row)),
+	}
 }
