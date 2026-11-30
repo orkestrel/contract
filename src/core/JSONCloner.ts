@@ -192,7 +192,7 @@ export class JSONCloner implements JSONClonerInterface {
 			if (entry === undefined) {
 				INTRINSICS.freeze(frame.clone)
 				omitVisited(this.#active, frame.source)
-				this.#pending.pop()
+				this.#pending.length -= 1
 				continue
 			}
 			frame.index = index + 1

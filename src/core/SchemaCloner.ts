@@ -170,7 +170,9 @@ export class SchemaCloner implements SchemaClonerInterface {
 
 	#drain(): void {
 		while (this.#pending.length > 0) {
-			const frame = this.#pending.pop()
+			const top = this.#pending.length - 1
+			const frame = this.#pending[top]
+			this.#pending.length = top
 			if (frame === undefined) continue
 			if (frame.depth > COMPILE_DEPTH_LIMIT) {
 				// This door carried NO depth bound at all while every other public

@@ -2633,7 +2633,9 @@ export function matchesJSONDepth(value: unknown): boolean {
 		const settled = new INTRINSICS.weakMap<object, number>()
 
 		while (stack.length > 0) {
-			const frame = stack.pop()
+			const top = stack.length - 1
+			const frame = stack[top]
+			stack.length = top
 			if (frame === undefined) return false
 			if (frame.operation === 'exit') {
 				omitVisited(active, frame.value)
@@ -2750,7 +2752,9 @@ export function matchesJSONValue(
 			const proved = new INTRINSICS.weakSet<object>()
 
 			while (stack.length > 0) {
-				const frame = stack.pop()
+				const top = stack.length - 1
+				const frame = stack[top]
+				stack.length = top
 				if (frame === undefined) return false
 				if (frame.operation === 'exit') {
 					omitVisited(ancestors, frame.value)

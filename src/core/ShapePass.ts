@@ -326,7 +326,9 @@ export class ShapePass {
 	}
 
 	#visit(): void {
-		const frame = this.#stack.pop()
+		const top = this.#stack.length - 1
+		const frame = this.#stack[top]
+		this.#stack.length = top
 		if (frame === undefined) return
 		if (frame.operation === 'exit') {
 			const capture = this.#captures[frame.index]
@@ -843,7 +845,9 @@ export class ShapePass {
 		> = [{ operation: 'enter', schema: source }]
 
 		while (stack.length > 0) {
-			const frame = stack.pop()
+			const top = stack.length - 1
+			const frame = stack[top]
+			stack.length = top
 			if (frame === undefined) continue
 			if (frame.operation === 'exit') {
 				omitVisited(active, frame.schema)
