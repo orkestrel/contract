@@ -14,107 +14,193 @@ import type { AuditFault, ContractShape, StringShape } from '@src/core'
 import {
 	arrayShape,
 	ContractError,
+	createContract,
 	INFER_DEPTH_LIMIT,
 	integerShape,
 	isString,
 	literalShape,
 	numberShape,
 	objectShape,
+	optionalShape,
+	seededRandom,
 	stringShape,
+	undefinedShape,
+	validateShape,
 } from '@src/core'
 import * as core from '@src/core'
 import {
-	catchFailure,
-	readNest,
-	readWrappers,
-	measureLeaf,
-	ArrayRootSchema,
 	acceptRecognition,
-	clearValues,
-	injectMarker,
-	readStrings,
-	ObservationCounter,
-	ObservedValue,
+	acceptValue,
+	admissionToVerdict,
+	advanceInfiniteIterable,
+	appendDrift,
+	ArrayRootSchema,
 	BlankBrandDeclaration,
+	booleanShapeVariations,
+	buildAliasDefault,
+	buildCaptureDoors,
+	buildCaptureFixture,
+	buildCleanPlan,
+	buildClosedKeyword,
+	buildCompilerInputs,
 	buildCountedGraph,
+	buildCountedMembers,
 	buildCountedSlots,
+	buildCountedStore,
+	buildCycle,
 	buildCyclicArray,
 	buildCyclicRecord,
 	buildDeepNest,
 	buildDeepShape,
-	buildSharedDagShape,
-	buildSparseArray,
+	buildDefaultCases,
+	buildDefaultedShape,
+	buildDefaultedVariations,
+	buildDiscriminatedCases,
+	buildFaultedStore,
+	buildHandNest,
 	buildHoledArray,
-	buildUndefinedCorpus,
-	varyMembers,
-	UNDEFINED_LAW_SHAPES,
-	UNDEFINED_ROWS,
-	buildCountedStore,
 	buildImplementationRefusals,
 	buildImplementationRows,
-	INTERFACE_LAW_SHAPES,
-	PartialStore,
-	SessionStore,
-	STORE_DECLARATION,
+	buildJSONRoundtrip,
 	buildJudgmentPool,
+	buildLawEdges,
+	buildLawShapes,
+	buildLockstep,
+	buildNonJSONValues,
+	buildObjectSchema,
+	buildOwnedBag,
+	buildOwnLawCorpus,
+	buildPollutedEdges,
+	buildProtoMember,
 	buildRecordPool,
+	buildReportingPath,
+	buildReportingRecord,
+	buildRowPool,
+	buildSchemaCaptureFixture,
+	buildSchemaNest,
+	buildSharedDagShape,
+	buildSharedSchema,
+	buildSparseArray,
+	buildStaircaseShape,
 	buildStringArray,
 	buildStringRecord,
-	COMBINATOR_WALKS,
-	buildStaircaseShape,
+	buildSurrogateText,
 	buildTree,
 	buildTypeFault,
+	buildUndefinedCorpus,
+	buildWideRecord,
+	buildWideSchema,
 	buildWideVocabulary,
-	captured,
+	callAtStackLimit,
+	callOptionDoor,
 	captureContractError,
+	captured,
+	catchFailure,
 	ClassSampleMemo,
+	clearValues,
+	closedOf,
+	COMBINATOR_WALKS,
 	compileWidenedContract,
 	compositeShape,
+	countDuring,
+	countSchemaNodes,
+	createAlternatingRecord,
+	createAsyncLeaf,
 	createClassInstance,
+	createEmptyFaults,
+	createFaultTextInstances,
+	createFaultTextKinds,
 	createHostileKeys,
 	createInertOutcome,
+	createInfiniteIterable,
+	createMarker,
 	createNativeMaximumSparseArray,
 	createNonEnumerableRecord,
 	createNullPrototypeRecord,
-	createInfiniteIterable,
 	createOneShotIterable,
+	createPatternStub,
+	createPromise,
 	createProxiedBrandDeclaration,
 	createRevokedArrayProxy,
 	createRevokedProxy,
 	createSchemaRetention,
 	createShapeRetention,
 	createShapeValidationCase,
+	createShiftingStore,
 	createStatefulGetter,
+	createSubstituteValues,
+	createSubstitution,
 	createThrowingGetter,
 	createThrowingPrototype,
+	createUndefinedDefault,
+	createUndefinedOptional,
 	createUndefinedSchema,
 	createUnstableArray,
 	createVariantRetention,
 	createWorkBound,
 	denyRecognition,
+	denyValue,
+	DetailedContractError,
+	drawLawShape,
 	DriftedMethods,
-	buildJSONRoundtrip,
-	buildLockstep,
+	excludeNull,
 	faultsToConstraints,
+	findAgreementViolations,
 	findInstallationControls,
+	findUndefinedLawViolations,
 	findVacuousControls,
 	fingerprintOwnership,
 	forgeBlankBrand,
 	forgeRecordBrand,
 	ForgedBrandDeclaration,
+	generateAsyncIdentity,
+	generateAsyncNumber,
+	generateIdentity,
+	generateNumber,
+	injectMarker,
+	INTERFACE_LAW_SHAPES,
 	invalidSamplesFor,
+	iterateInfiniteIterable,
+	JSONExample,
+	jsonShapeVariations,
 	LateMutation,
 	leafShapeVariations,
 	lieIntrinsic,
+	listCompilerDoors,
+	literalShapeVariations,
+	matchesStableSample,
+	measureAllocations,
+	measureLeaf,
+	measureWalks,
 	NullBaseDeclaration,
+	nullShapeVariations,
+	numberShapeVariations,
+	ObservationCounter,
 	ObservedShape,
+	ObservedValue,
 	OWNED_MEMBERS,
+	PartialStore,
+	PatternCarrier,
 	PatternFixture,
-	pollutePrototype,
+	perturbLawValue,
 	polluteArrayConstruction,
+	pollutePrototype,
+	pollutePrototypeData,
 	ProxiedBrandDeclaration,
 	publicDoors,
+	ReachableVocabulary,
+	readCategory,
+	readMembers,
+	readNest,
+	readNumber,
+	readPairs,
+	readPick,
+	readStrings,
+	readUnpinnedModule,
+	readVerdict,
+	readWrappers,
 	RECORD_BRAND_MEMBERS,
+	recordAdmission,
 	redirectIntrinsic,
 	ReentrantPollution,
 	ReentrantShape,
@@ -122,29 +208,40 @@ import {
 	replaceIntrinsic,
 	replaceStringIterator,
 	replaceStringSlice,
-	readMembers,
+	resolveIdentity,
+	resolveNumber,
+	returnArgument,
+	ROW_BENCH_ORDERS,
+	ROW_BENCH_VALUE,
+	SessionStore,
 	SHAPE_SEPARATIONS,
 	SingleReadPattern,
 	SMUGGLED_KEY,
 	SmuggledMember,
 	SOUNDNESS_SAMPLE,
 	soundnessViolations,
+	STORE_DECLARATION,
 	StringDeclaration,
+	stringShapeVariations,
 	StrippedBrandDeclaration,
 	TERMINAL_CONSTRUCTORS,
 	TERMINAL_HOOKS,
 	TERMINAL_LIES,
 	TERMINAL_MEMBERS,
+	throwClock,
 	throwHostileAccess,
+	throwMembership,
+	throwReplacement,
 	throwSentinel,
+	UNDEFINED_LAW_SHAPES,
+	UNDEFINED_ROWS,
 	validSamplesFor,
-	buildReportingRecord,
-	createAlternatingRecord,
-	ROW_BENCH_ORDERS,
-	ROW_BENCH_VALUE,
+	validateSource,
+	varyMembers,
+	walkUnbounded,
 } from './setup.js'
 import type { Equal, Expect, TerminalIntrinsic } from './setup.js'
-import { createRecorder } from '@orkestrel/test'
+import { collect, createRecorder } from '@orkestrel/test'
 import { describe, expect, it } from 'vitest'
 
 describe('error capture', () => {
@@ -1676,5 +1773,474 @@ describe('key plan fixtures', () => {
 			expect(Object.isFrozen(row)).toBe(true)
 			expect(row).toEqual(ROW_BENCH_VALUE)
 		}
+	})
+})
+
+describe('fault text and admission fixtures', () => {
+	it('builds the non-record fault text instances and full kind list', () => {
+		const instances = createFaultTextInstances()
+		expect(instances).toHaveLength(4)
+		expect(instances[0]).toBeInstanceOf(ObservationCounter)
+		expect(instances[1]).toBeInstanceOf(Map)
+		expect(instances[2]).toBeInstanceOf(Date)
+		expect(() => Reflect.getPrototypeOf(instances[3] ?? {})).toThrow(TypeError)
+
+		const kinds = createFaultTextKinds()
+		expect(kinds).toHaveLength(19)
+		expect(kinds).toContain(10n ** 1000n)
+		expect(kinds).toContain(-Number.MAX_VALUE)
+		expect(kinds).toContain(null)
+		expect(kinds).toContain(undefined)
+	})
+
+	it('records every door call while delegating answers to the compiled contract', () => {
+		const recorded = recordAdmission(createContract(stringShape()))
+		expect(recorded.contract.is('ok')).toBe(true)
+		expect(recorded.contract.audit(1)).toHaveLength(1)
+		expect(recorded.contract.parse('ok')).toBe('ok')
+		expect(recorded.contract.explain(null)).toHaveLength(1)
+		expect(recorded.calls.calls).toEqual([['is'], ['audit'], ['parse'], ['explain']])
+	})
+
+	it('projects ownership admissions and refusals onto comparable verdicts', () => {
+		const contract = createContract(stringShape())
+		expect(admissionToVerdict(contract.own('ok'))).toEqual({ success: true, value: 'ok' })
+		expect(admissionToVerdict(contract.own(1))).toEqual({
+			success: false,
+			faults: [{ reason: 'type', path: [], expected: 'string', received: '1' }],
+			cause: false,
+		})
+	})
+})
+
+describe('prototype data, pattern carrier, and infinite iterator helpers', () => {
+	it('installs writable prototype data for one operation and removes it afterward', () => {
+		expect(
+			pollutePrototypeData('probeWritableData', 'installed', () =>
+				Reflect.get({}, 'probeWritableData'),
+			),
+		).toBe('installed')
+		expect(Reflect.has({}, 'probeWritableData')).toBe(false)
+	})
+
+	it('tracks string conversions and updates text on PatternCarrier', () => {
+		const carrier = new PatternCarrier('initial')
+		expect(carrier.text).toBe('initial')
+		expect(carrier.count).toBe(0)
+		expect(carrier.toString()).toBe('initial')
+		expect(carrier.count).toBe(1)
+		carrier.change('updated')
+		expect(carrier.text).toBe('updated')
+		expect(carrier.toString()).toBe('updated')
+		expect(carrier.count).toBe(2)
+	})
+
+	it('advances and returns the infinite iterator protocol', () => {
+		const iterator = createInfiniteIterable()
+		expect(advanceInfiniteIterable()).toEqual({ done: false, value: 0 })
+		expect(Reflect.apply(iterateInfiniteIterable, iterator, [])).toBe(iterator)
+	})
+})
+
+describe('structural record, nest, and verdict builders', () => {
+	it('builds wide records and small record pools of the requested sizes', () => {
+		expect(buildWideRecord(0)).toEqual({})
+		expect(buildWideRecord(3)).toEqual({
+			key0: 'value 0',
+			key1: 'value 1',
+			key2: 'value 2',
+		})
+
+		const pool = buildRowPool(3)
+		expect(pool).toHaveLength(3)
+		expect(pool[0]).toEqual({
+			id: 'id-0',
+			title: 'title 0',
+			state: 'open',
+			count: 0,
+			tags: ['a', 'b', 't0'],
+		})
+		expect(pool[1]).toMatchObject({ state: 'closed', count: 1 })
+	})
+
+	it('builds hand-written shape nests and schema nests to the requested depth', () => {
+		expect(buildHandNest(0)).toEqual({ category: 'string' })
+		expect(buildHandNest(2)).toEqual({
+			category: 'array',
+			items: { category: 'array', items: { category: 'string' } },
+		})
+
+		expect(buildSchemaNest(0)).toEqual({ type: 'string' })
+		expect(buildSchemaNest(2)).toEqual({
+			type: 'array',
+			items: { type: 'array', items: { type: 'string' } },
+		})
+	})
+
+	it('formats door verdicts and rethrows non-ContractError failures', () => {
+		expect(readVerdict(() => stringShape())).toBe('accepted')
+		expect(readVerdict(() => stringShape({ min: -1 }))).toContain('bound:')
+		expect(() =>
+			readVerdict(() => {
+				throw new TypeError('stranger')
+			}),
+		).toThrow(TypeError)
+	})
+})
+
+describe('shape variation tables', () => {
+	it.for<readonly [string, ReadonlyArray<readonly [string, ContractShape]>, number, string]>([
+		['string', stringShapeVariations(), 5, 'string'],
+		['number', numberShapeVariations(), 5, 'number'],
+		['boolean', booleanShapeVariations(), 1, 'boolean'],
+		['null', nullShapeVariations(), 1, 'null'],
+		['literal', literalShapeVariations(), 6, 'literal'],
+		['json', jsonShapeVariations(), 1, 'json'],
+	])('lists all %s variations with matching category', ([, rows, count, category]) => {
+		expect(rows).toHaveLength(count)
+		expect(rows.every(([, shape]) => shape.category === category)).toBe(true)
+	})
+})
+
+describe('edge and capture fixtures', () => {
+	it('builds polluted edge declarations covering object, union, and array forms', () => {
+		const edges = buildPollutedEdges()
+		expect(edges.map((edge) => edge.category)).toEqual([
+			'object',
+			'union',
+			'object',
+			'array',
+			'array',
+		])
+	})
+
+	it('counts alias container ownKeys reads when validating alias defaults', () => {
+		const recordAlias = buildAliasDefault(2)
+		expect(recordAlias.reads.value).toBe(0)
+		validateShape(recordAlias.shape)
+		expect(recordAlias.reads.value).toBeGreaterThan(0)
+
+		const arrayAlias = buildAliasDefault(2, true)
+		expect(arrayAlias.reads.value).toBe(0)
+		validateShape(arrayAlias.shape)
+		expect(arrayAlias.reads.value).toBeGreaterThan(0)
+	})
+
+	it('lists capture doors and counts proxy reads on schema and shape capture fixtures', () => {
+		const doors = buildCaptureDoors(stringShape())
+		expect(doors).toHaveLength(33)
+		expect(doors[0]?.[0]).toBe('rawShape')
+		expect(doors[0]?.[1]()).toEqual({ category: 'raw', schema: {} })
+		expect(doors.at(-1)?.[0]).toBe('is')
+		expect(doors.at(-1)?.[1]()).toBe(true)
+
+		const sharedSchema = buildSchemaCaptureFixture(0)
+		expect(sharedSchema.reads.value).toBe(0)
+		expect(sharedSchema.schema.type).toBe('object')
+		expect(Reflect.get(Object(sharedSchema.value), '0')).toBeDefined()
+
+		const deepSchema = buildSchemaCaptureFixture(2)
+		expect(deepSchema.schema.type).toBe('array')
+		expect(deepSchema.reads.value).toBeGreaterThan(0)
+
+		const propertyFixture = buildCaptureFixture('properties', 2, 2)
+		expect(propertyFixture.reads.value).toBe(0)
+		expect(propertyFixture.shape.category).toBe('object')
+
+		const variantFixture = buildCaptureFixture('variants', 2, 2)
+		expect(variantFixture.reads.value).toBe(0)
+		expect(variantFixture.shape.category).toBe('object')
+
+		const defaultFixture = buildCaptureFixture('default', 2, 2)
+		expect(defaultFixture.reads.value).toBe(0)
+		expect(defaultFixture.shape.category).toBe('object')
+	})
+})
+
+describe('allocation, stack, walk, and counter measurements', () => {
+	it('measures allocations, stack-limit recovery, counter deltas, and collection walks', async () => {
+		const counter = new ObservationCounter()
+		counter.increment()
+		expect(countDuring(counter, () => counter.increment())).toBe(1)
+
+		expect(callAtStackLimit(() => 42)).toBe(42)
+
+		const allocations = await measureAllocations()
+		expect(allocations.answers).toEqual([true, true])
+		expect(allocations.buildDelta).toBeGreaterThanOrEqual(0)
+		expect(allocations.calledFew).toBeGreaterThanOrEqual(0)
+		expect(allocations.calledMany).toBeGreaterThanOrEqual(0)
+
+		const walks = await measureWalks()
+		expect(walks.floor).toBeGreaterThan(0)
+		expect(walks.contractBuilt).toBeGreaterThanOrEqual(0)
+		expect(walks.contractHand).toBeGreaterThanOrEqual(0)
+		expect(walks.firstCall).toBeGreaterThanOrEqual(0)
+		expect(walks.firstCallHand).toBeGreaterThanOrEqual(0)
+		expect(walks.wrapBuilt).toBeGreaterThanOrEqual(0)
+		expect(walks.wrapHand).toBeGreaterThanOrEqual(0)
+		expect(walks.compileBuilt).toBeGreaterThanOrEqual(0)
+		expect(walks.compileHand).toBeGreaterThanOrEqual(0)
+	})
+})
+
+describe('substitution and callback stub helpers', () => {
+	it('substitutes only the targeted key-value pair in an iterator', () => {
+		const substitute = createSubstitution(Array.prototype[Symbol.iterator])
+		expect(Array.from(Reflect.apply(substitute, ['name', 'Ada'], []))).toEqual(['ghost', 'Ada'])
+		expect(Array.from(Reflect.apply(substitute, ['role', 'admin'], []))).toEqual(['role', 'admin'])
+	})
+
+	it('validates shapes, counts nested schemas, and provides inert stubs', () => {
+		expect(() => validateSource(stringShape())).not.toThrow()
+		expect(() => validateSource({ category: 'string', min: -1 })).toThrow(ContractError)
+		expect(createPatternStub()).toEqual({})
+		expect(countSchemaNodes(undefined)).toBe(0)
+		expect(countSchemaNodes({ properties: { nested: { type: 'string' } } })).toBe(2)
+		expect(createMarker(false)).toBe('INJECTED')
+		expect(createMarker(true)).toEqual(['INJECTED'])
+		expect(createEmptyFaults()).toEqual([])
+	})
+
+	it('evaluates category, null-exclusion, membership, and acceptance callbacks', () => {
+		expect(readCategory({ kind: 'x' })).toBe(true)
+		expect(readCategory({ kind: 'y' })).toBe(false)
+		expect(() => readCategory(null)).toThrow(TypeError)
+		expect(() => excludeNull(null)).toThrow(TypeError)
+		expect(() => throwMembership()).toThrow('sethas')
+		expect(acceptValue('anything')).toBe(true)
+		expect(denyValue('anything')).toBe(false)
+	})
+})
+
+describe('compiler inputs, agreement, drift, and graph helpers', () => {
+	it('builds hostile compiler inputs and detects agreement violations', () => {
+		const inputs = buildCompilerInputs()
+		expect(inputs).toHaveLength(6)
+		expect(() => Reflect.get(Object(inputs[0]), 'a')).toThrow('declared key')
+		expect(() => Reflect.get(Object(inputs[1]), 'b')).toThrow('undeclared key')
+
+		expect(findAgreementViolations(stringShape(), undefined, ['ok', 1])).toEqual([])
+		expect(findAgreementViolations(stringShape(), acceptValue, ['ok']).length).toBeGreaterThan(0)
+	})
+
+	it('supplies substitute values, throws expected errors, and records drift', () => {
+		expect(createSubstituteValues()).toEqual([9, 9, 9])
+		expect(() => throwReplacement()).toThrow('replaced')
+		expect(returnArgument(42)).toBe(42)
+		expect(() => throwClock()).toThrow('clock')
+
+		const drift: string[] = []
+		appendDrift(['ok', () => 1, 1], 'clean', drift)
+		appendDrift(['bad', () => 2, 1], 'mismatch', drift)
+		appendDrift(['boom', throwClock, 1], 'threw', drift)
+		expect(drift).toEqual(['mismatch at bad', 'threw at boom'])
+
+		expect(
+			Array.from(
+				Reflect.apply(
+					readPairs,
+					new Map([
+						['a', 9],
+						['b', 8],
+					]),
+					[],
+				),
+			),
+		).toEqual([
+			['a', 1],
+			['b', 1],
+		])
+	})
+
+	it('loads unpinned module checks, membership vocabularies, unbounded walks, and cycles', async () => {
+		const unpinned = await readUnpinnedModule()
+		expect(typeof unpinned.success).toBe('boolean')
+
+		const vocabulary = new ReachableVocabulary(['a', 1])
+		expect(vocabulary.has('a')).toBe(true)
+		expect(vocabulary.has(1)).toBe(true)
+		expect(vocabulary.has('b')).toBe(false)
+
+		const cyclic: Record<string, unknown> = {}
+		cyclic.self = cyclic
+		expect(walkUnbounded(cyclic)).toBe(1)
+		expect(walkUnbounded({ a: { b: 1 } })).toBe(2)
+
+		const first = buildCycle(true)
+		const second = buildCycle(false)
+		expect(first.required).toEqual(['a', 'b'])
+		expect(second.required).toEqual(['a', 'b'])
+		expect(first.properties?.a).not.toBe(second.properties?.a)
+	})
+})
+
+describe('async, generator, and error subclass fixtures', () => {
+	it('provides JSON example values, synchronous/async resolvers, generators, and DetailedContractError', async () => {
+		expect(new JSONExample().value).toBe(1)
+		expect(readNumber()).toBe(1)
+		await expect(resolveNumber()).resolves.toBe(1)
+		await expect(resolveIdentity('ok')).resolves.toBe('ok')
+		await expect(createPromise()).resolves.toBe(1)
+		expect(Array.from(generateNumber())).toEqual([1])
+		expect(Array.from(generateIdentity('ok'))).toEqual(['ok'])
+		await expect(collect(generateAsyncNumber())).resolves.toEqual([1])
+		await expect(collect(generateAsyncIdentity('ok'))).resolves.toEqual(['ok'])
+		await expect(createAsyncLeaf()()).resolves.toBe(1)
+
+		const detailed = new DetailedContractError('bad', { code: 'bound' })
+		expect(detailed).toBeInstanceOf(ContractError)
+		expect(detailed.name).toBe('DetailedContractError')
+		expect(detailed.code).toBe('bound')
+	})
+})
+
+describe('defaulted and schema conversion helpers', () => {
+	it('builds undefined defaults, non-JSON values, compiler doors, and defaulted shapes', () => {
+		const opts = createUndefinedDefault()
+		expect(Object.hasOwn(opts, 'default')).toBe(true)
+		expect(opts.default).toBeUndefined()
+
+		expect(buildNonJSONValues()).toHaveLength(10)
+
+		const doors = listCompilerDoors(stringShape())
+		expect(doors).toHaveLength(13)
+		expect(doors.every(([, run]) => run() !== undefined)).toBe(true)
+
+		const undefinedNode = createUndefinedOptional(stringShape())
+		expect(undefinedNode.category).toBe('optional')
+		expect(Object.hasOwn(undefinedNode, 'default')).toBe(true)
+
+		expect(buildDefaultedVariations()).toHaveLength(18)
+
+		const defaulted = buildDefaultedShape(seededRandom(1))
+		expect(defaulted.category).toBe('object')
+
+		const cases = buildDefaultCases(
+			objectShape({ a: optionalShape(numberShape(), { default: 3 }) }),
+		)
+		expect(cases).toContainEqual({})
+		expect(cases).toContainEqual({ a: 3 })
+	})
+
+	it('builds object schemas, closed schemas, closed keywords, and wide/shared schemas', () => {
+		expect(buildObjectSchema({ a: { type: 'string' } })).toEqual({
+			type: 'object',
+			properties: { a: { type: 'string' } },
+		})
+		expect(closedOf({ type: 'string' })).toEqual({
+			type: 'object',
+			properties: { a: { type: 'string' } },
+			additionalProperties: false,
+		})
+		expect(buildClosedKeyword({ type: 'object' })).toEqual({ additionalProperties: false })
+		expect(buildClosedKeyword({ type: 'string' })).toEqual({})
+
+		const wide = buildWideSchema(2, 3)
+		const wideProperties: unknown = Reflect.get(wide, 'properties')
+		expect(Reflect.get(Object(wideProperties), 'k0')).not.toBe(
+			Reflect.get(Object(wideProperties), 'k1'),
+		)
+
+		const shared = buildSharedSchema(2, 3)
+		const sharedProperties: unknown = Reflect.get(shared, 'properties')
+		expect(Reflect.get(Object(sharedProperties), 'k0')).toBe(
+			Reflect.get(Object(sharedProperties), 'k1'),
+		)
+	})
+})
+
+describe('law corpora, option doors, reporting paths, and proto members', () => {
+	it('draws deterministic surrogate text, bounded picks, discriminated cases, and law corpora', () => {
+		expect(buildSurrogateText(1)).toBe(buildSurrogateText(1))
+		expect(buildSurrogateText(1).length).toBeLessThanOrEqual(8)
+
+		const pick = readPick(seededRandom(1), 4)
+		expect(pick).toBeGreaterThanOrEqual(0)
+		expect(pick).toBeLessThan(4)
+
+		const discriminated = buildDiscriminatedCases(11)
+		expect(discriminated).toHaveLength(60)
+		expect(typeof discriminated[0]?.discriminated(discriminated[0]?.values[0])).toBe('boolean')
+
+		const drawn = drawLawShape(seededRandom(1), 2)
+		expect(() => validateShape(drawn)).not.toThrow()
+
+		expect(buildLawEdges().length).toBeGreaterThan(30)
+		expect(perturbLawValue(1)).toEqual(['1', 0, 2, Number.NaN])
+		expect(perturbLawValue('a')).toEqual([' a ', '', 'ax'])
+		expect(perturbLawValue([1]).length).toBeGreaterThan(3)
+		expect(perturbLawValue({ a: 1 }).length).toBeGreaterThan(1)
+		expect(perturbLawValue(null)).toEqual([])
+
+		const shapes = buildLawShapes(1)
+		expect(shapes).toHaveLength(7)
+		expect(() => shapes.forEach((shape) => validateShape(shape))).not.toThrow()
+	})
+
+	it('calls declared option doors, reports path reads, plants __proto__ members, and verifies undefined laws', () => {
+		expect(callOptionDoor('stringShape', { min: 1 })).toEqual({ category: 'string', min: 1 })
+		expect(() => callOptionDoor('missingDoor', {})).toThrow('No option door is declared')
+
+		const reads = createRecorder<[index: number]>()
+		const path = buildReportingPath(['a', 'b'], reads.handler, ['a', 'b', 'c'])
+		expect(path[0]).toBe('a')
+		expect(path).toHaveLength(3)
+		expect(path[2]).toBe('c')
+		expect(reads.calls).toEqual([[0]])
+
+		const protoRecord = buildProtoMember({ tag: 'inner' })
+		expect(Object.keys(protoRecord)).toEqual(['first', '__proto__', 'last'])
+		expect(Object.getOwnPropertyDescriptor(protoRecord, '__proto__')?.value).toEqual({
+			tag: 'inner',
+		})
+
+		expect(findUndefinedLawViolations(undefinedShape(), 2)).toEqual([])
+	})
+})
+
+describe('interface and owning fixtures', () => {
+	it('builds counted members, clean plans, owned bags, faulted stores, and shifting stores', () => {
+		const memberReads = createRecorder<[name: string]>()
+		const members = buildCountedMembers(memberReads.handler)
+		const target = Object.defineProperties({}, members)
+		expect(Reflect.get(target, 'get')).toBe(encodeURI)
+		expect(memberReads.calls).toEqual([['get']])
+		expect(() => Reflect.get(target, 'secret')).toThrow('hostile access')
+
+		const evaluated = createRecorder<[value: unknown]>()
+		const plan = buildCleanPlan(evaluated.handler)
+		expect(plan('sample', [])).toEqual([])
+		expect(evaluated.calls).toEqual([['sample']])
+
+		const bagReads = createRecorder<[name: string]>()
+		const bag = buildOwnedBag('prototype', 5, bagReads.handler)
+		expect(bag.ttl).toBe(5)
+		expect(bag.secret).toBe('hunter2')
+		expect(Reflect.get(Object(bag.store), 'get')).toBe(encodeURI)
+		expect(bagReads.calls).toEqual([['secret'], ['get']])
+
+		const faultedReads = createRecorder<[name: string]>()
+		const faulted = buildFaultedStore(faultedReads.handler)
+		expect(createContract(STORE_DECLARATION).audit(faulted)).toEqual([
+			{ reason: 'type', path: ['delete'], expected: 'function', received: '"never"' },
+		])
+		expect(faultedReads.calls).toEqual([['get'], ['set'], ['delete']])
+
+		const shifting = createShiftingStore()
+		expect(Reflect.get(shifting, 'get')).toBe('never')
+		expect(Reflect.get(shifting, 'get')).toBe(encodeURI)
+		expect(Reflect.get(shifting, 'get')).toBe(encodeURI)
+	})
+
+	it('filters stable samples and builds the owning law corpus', () => {
+		expect(matchesStableSample(1)).toBe(true)
+		expect(matchesStableSample(null)).toBe(true)
+		expect(matchesStableSample({ a: 1 })).toBe(true)
+		expect(matchesStableSample(createThrowingGetter())).toBe(false)
+
+		const corpus = buildOwnLawCorpus(createContract(stringShape()), 2)
+		expect(corpus.length).toBeGreaterThan(SOUNDNESS_SAMPLE.length)
+		expect(corpus.every((entry) => matchesStableSample(entry))).toBe(true)
 	})
 })

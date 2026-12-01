@@ -23,8 +23,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { setFlagsFromString } from 'node:v8'
 import { isMainThread } from 'node:worker_threads'
-import type { Matrix, MatrixCase, MatrixValue, StateScenario } from '@orkestrel/test'
-import { filterMatrixDistinct, requireValue } from '@orkestrel/test'
+import type { MatrixCase, StateScenario } from '@orkestrel/test'
+import { filterMatrixDistinct } from '@orkestrel/test'
 import type { ContractError, ContractInterface, ContractShape, StringShape } from '@src/core'
 import * as core from '@src/core'
 import {
@@ -1316,60 +1316,4 @@ export function collectShapePassMatrixCases(): readonly MatrixCase[] {
 		),
 	)
 	return filterMatrixDistinct([...precedence, ...dispatch])
-}
-
-/** Clones a matrix with the named row removed for negative-control testing. */
-export function cloneMatrixWithDroppedRow(matrix: Matrix, id: string): Matrix {
-	return {
-		...matrix,
-		rows: matrix.rows.filter((row) => row.id !== id),
-	}
-}
-
-/** Clones a matrix with a duplicated row carrying a conflicting outcome value. */
-export function cloneMatrixWithConflictingRow(
-	matrix: Matrix,
-	sourceId: string,
-	duplicateId: string,
-	key: string,
-	value: MatrixValue,
-): Matrix {
-	const source = requireValue(
-		matrix.rows.find((row) => row.id === sourceId),
-		`Missing matrix row: ${sourceId}`,
-	)
-	const conflicting = {
-		...source,
-		id: duplicateId,
-		outcomes: source.outcomes.map((outcome) => (outcome.key === key ? { key, value } : outcome)),
-	}
-	return {
-		...matrix,
-		rows: [...matrix.rows, conflicting],
-	}
-}
-
-/** Clones a matrix with one row's `to` transition target rewritten. */
-export function cloneMatrixWithTransitionTarget(matrix: Matrix, id: string, to: string): Matrix {
-	return {
-		...matrix,
-		rows: matrix.rows.map((row) =>
-			row.id === id
-				? {
-						...row,
-						outcomes: row.outcomes.map((outcome) =>
-							outcome.key === 'to' ? { key: 'to', value: to } : outcome,
-						),
-					}
-				: row,
-		),
-	}
-}
-
-/** Clones a matrix with one row's `why` rationale rewritten. */
-export function cloneMatrixWithSpokenWhy(matrix: Matrix, id: string, why: string): Matrix {
-	return {
-		...matrix,
-		rows: matrix.rows.map((row) => (row.id === id ? { ...row, why } : row)),
-	}
 }

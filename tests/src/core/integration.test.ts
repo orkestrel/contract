@@ -10,8 +10,12 @@
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
+	appendMatrixConflict,
 	collectMatrixOwed,
+	dropMatrixRow,
 	executeScenarios,
+	replaceMatrixOutcome,
+	replaceMatrixWhy,
 	scanMatrix,
 	scanMatrixCases,
 	scanMatrixConflicts,
@@ -27,10 +31,6 @@ import { cloneSchema, isBoundedJSONValue, isJSONValue, rawShape } from '@src/cor
 import {
 	buildCompilerScenarios,
 	buildLazyScenarios,
-	cloneMatrixWithConflictingRow,
-	cloneMatrixWithDroppedRow,
-	cloneMatrixWithSpokenWhy,
-	cloneMatrixWithTransitionTarget,
 	collectCompilerMatrixCases,
 	collectLazyMatrixCases,
 	collectShapePassMatrixCases,
@@ -1395,7 +1395,7 @@ describe('integration — shape pass precedence and dispatch matrix', () => {
 
 describe('integration — matrix planted-fault negative controls', () => {
 	it('catches a dropped transition row through transition and case scanners', () => {
-		const mutated = cloneMatrixWithDroppedRow(COMPILER_MATRIX, 'compiler-1')
+		const mutated = dropMatrixRow(COMPILER_MATRIX, 'compiler-1')
 		const transitionFindings = scanMatrixTransitions(mutated, {
 			states: COMPILER_STATES,
 			events: COMPILER_EVENTS,
@@ -1411,13 +1411,7 @@ describe('integration — matrix planted-fault negative controls', () => {
 	})
 
 	it('catches a planted conflicting outcome through scanMatrix', () => {
-		const mutated = cloneMatrixWithConflictingRow(
-			LAZY_MATRIX,
-			'lazy-5',
-			'lazy-999',
-			'outcome',
-			'rejected',
-		)
+		const mutated = appendMatrixConflict(LAZY_MATRIX, 'lazy-5', 'outcome', 'rejected', 'lazy-999')
 		const findings = scanMatrix(mutated)
 
 		expect(findings.some((finding) => finding.rule === 'conflict')).toBe(true)
@@ -1451,7 +1445,7 @@ describe('integration — matrix planted-fault negative controls', () => {
 	})
 
 	it('catches a terminal-state exit through scanMatrixTransitions', () => {
-		const mutated = cloneMatrixWithTransitionTarget(COMPILER_MATRIX, 'compiler-9', 'partial')
+		const mutated = replaceMatrixOutcome(COMPILER_MATRIX, 'compiler-9', 'to', 'partial')
 		const findings = scanMatrixTransitions(mutated, {
 			states: COMPILER_STATES,
 			events: COMPILER_EVENTS,
@@ -1471,17 +1465,20 @@ describe('integration — matrix planted-fault negative controls', () => {
 	})
 
 	it('catches a non-terminal deadlock sink through scanMatrixTransitions', () => {
-		const trapped = cloneMatrixWithTransitionTarget(
-			cloneMatrixWithTransitionTarget(
-				cloneMatrixWithTransitionTarget(
-					cloneMatrixWithTransitionTarget(COMPILER_MATRIX, 'compiler-7', 'partial'),
+		const trapped = replaceMatrixOutcome(
+			replaceMatrixOutcome(
+				replaceMatrixOutcome(
+					replaceMatrixOutcome(COMPILER_MATRIX, 'compiler-7', 'to', 'partial'),
 					'compiler-8',
+					'to',
 					'partial',
 				),
 				'compiler-3',
+				'to',
 				'partial',
 			),
 			'compiler-4',
+			'to',
 			'partial',
 		)
 		const findings = scanMatrixTransitions(trapped, {
@@ -1503,7 +1500,7 @@ describe('integration — matrix planted-fault negative controls', () => {
 	})
 
 	it('catches an ungrounded prose concept through scanMatrixSpoken', () => {
-		const mutated = cloneMatrixWithSpokenWhy(
+		const mutated = replaceMatrixWhy(
 			COMPILER_MATRIX,
 			'compiler-1',
 			'Triggers reentry without reading guard.',
