@@ -6922,3 +6922,387 @@ describe('calendar dates', () => {
 		})
 	})
 })
+
+interface PoolTestOptions<T> {
+	readonly size: number
+	readonly label?: string
+	readonly onItem?: (item: T) => void
+}
+
+describe('constructor option resolution', () => {
+	it('builds and validates required, optional, default, lazy, and group descriptors', () => {
+		const req = door.requiredOption(
+			(value): value is number => door.isInteger(value) && value > 0,
+			{ limit: 'a positive integer' },
+		)
+		const opt = door.optionalOption(door.isString)
+		const defFn = door.defaultOption(
+			(value): value is () => string => door.isFunction(value),
+			() => 'idle',
+		)
+		const lazyCalls = { count: 0 }
+		const lazy = door.lazyOption(
+			(value): value is Map<string, number> => value instanceof Map,
+			() => {
+				lazyCalls.count += 1
+				return new Map<string, number>([['a', 1]])
+			},
+		)
+		const grp = door.groupOption({ retries: door.defaultOption(door.isInteger, 2) })
+		const optGrp = door.optionalGroupOption({ tag: door.requiredOption(door.isString) })
+
+		expect(Object.isFrozen(req)).toBe(true)
+		expect(Object.isFrozen(opt)).toBe(true)
+		expect(Object.isFrozen(defFn)).toBe(true)
+		expect(Object.isFrozen(lazy)).toBe(true)
+		expect(Object.isFrozen(grp)).toBe(true)
+		expect(Object.isFrozen(optGrp)).toBe(true)
+
+		expect(() =>
+			door.defaultOption((value): value is number => door.isInteger(value) && value > 0, 0),
+		).toThrow(door.ContractError)
+		expect(() =>
+			door.defaultOption((value): value is number => door.isInteger(value) && value > 0, -1, {
+				limit: 'greater than zero',
+			}),
+		).toThrow(/greater than zero/u)
+		expect(lazyCalls.count).toBe(0)
+
+		const resolved = door.resolveOptions(
+			{ size: 4 },
+			{ size: req, label: opt, onIdle: defFn, cache: lazy, retry: grp, meta: optGrp },
+		)
+		expect(Object.isFrozen(resolved)).toBe(true)
+		expect(resolved.size).toBe(4)
+		expect(Object.hasOwn(resolved, 'label')).toBe(false)
+		expect(Object.hasOwn(resolved, 'meta')).toBe(false)
+		expect(resolved.onIdle()).toBe('idle')
+		expect(lazyCalls.count).toBe(1)
+		expect(resolved.cache.get('a')).toBe(1)
+		resolved.cache.set('b', 2)
+		expect(resolved.cache.get('b')).toBe(2)
+		expect(resolved.retry).toEqual({ retries: 2 })
+		expect(Object.isFrozen(resolved.retry)).toBe(true)
+
+		const suppliedMap = new Map<string, number>([['x', 9]])
+		const withProvidedLazy = door.resolveOptions(
+			{ size: 1, cache: suppliedMap, label: undefined, meta: { tag: 'v1' } },
+			{ size: req, label: opt, onIdle: defFn, cache: lazy, retry: grp, meta: optGrp },
+		)
+		expect(lazyCalls.count).toBe(1)
+		expect(withProvidedLazy.cache).toBe(suppliedMap)
+		expect(Object.hasOwn(withProvidedLazy, 'label')).toBe(false)
+		expect(withProvidedLazy.meta).toEqual({ tag: 'v1' })
+	})
+
+	it('distinguishes null from undefined, enforces lazy return guards, and runs normalization', () => {
+		const normalized = door.resolveOptions(
+			{ word: '  hello  ', count: undefined },
+			{
+				word: door.requiredOption(door.isString, {
+					normalize: (text) => text.trim().toUpperCase(),
+				}),
+				count: door.defaultOption(door.isInteger, 5, {
+					normalize: (count) => count * 2,
+				}),
+				nested: door.groupOption(
+					{ flag: door.defaultOption(door.isBoolean, true) },
+					{ normalize: (group) => (group.flag ? 'yes' : 'no') },
+				),
+			},
+		)
+		expect(normalized).toEqual({ word: 'HELLO', count: 10, nested: 'yes' })
+
+		const domainError = new TypeError('normalize boom')
+		expect(() =>
+			door.resolveOptions(
+				{ word: 'ok' },
+				{
+					word: door.requiredOption(door.isString, {
+						normalize: () => {
+							throw domainError
+						},
+					}),
+				},
+			),
+		).toThrow(domainError)
+
+		expect(() =>
+			door.resolveOptions({ count: null }, { count: door.defaultOption(door.isInteger, 1) }),
+		).toThrow(/must be a valid option/u)
+
+		expect(() =>
+			door.resolveOptions({ name: null }, { name: door.optionalOption(door.isString) }),
+		).toThrow(/must be a valid option/u)
+
+		expect(() =>
+			door.resolveOptions(
+				{ meta: null },
+				{ meta: door.optionalGroupOption({ tag: door.requiredOption(door.isString) }) },
+			),
+		).toThrow(/must be a plain record/u)
+
+		const lazyBoom = new RangeError('create failed')
+		expect(() =>
+			door.resolveOptions(undefined, {
+				port: door.lazyOption(door.isInteger, () => {
+					throw lazyBoom
+				}),
+			}),
+		).toThrow(lazyBoom)
+
+		expect(() =>
+			door.resolveOptions(undefined, {
+				port: door.lazyOption(door.isInteger, () => NaN, { limit: 'an integer' }),
+			}),
+		).toThrow(/port must be an integer/u)
+	})
+
+	it('resolves nested groups, enforces depth cap, runs check and compute hooks, and merges computed overrides', () => {
+		const order: string[] = []
+		const resolved = door.resolveOptions(
+			{ min: 3, retry: {} },
+			{
+				min: door.requiredOption(door.isInteger),
+				max: door.defaultOption(door.isInteger, 9),
+				retry: door.groupOption({ attempts: door.defaultOption(door.isInteger, 4) }),
+			},
+			{
+				door: 'createPool',
+				check: (options) => {
+					order.push(`check:${options.min}:${options.max}:${options.retry.attempts}`)
+				},
+				compute: (options) => {
+					order.push('compute')
+					return { span: options.max - options.min, max: options.max + 1 }
+				},
+			},
+		)
+		expect(order).toEqual(['check:3:9:4', 'compute'])
+		expect(resolved).toEqual({ min: 3, max: 10, retry: { attempts: 4 }, span: 6 })
+		expect(Object.isFrozen(resolved)).toBe(true)
+
+		expect(() =>
+			door.resolveOptions(
+				{ min: 10, max: 2 },
+				{ min: door.requiredOption(door.isInteger), max: door.requiredOption(door.isInteger) },
+				{
+					check: (options) => {
+						if (options.min > options.max) throw new RangeError('min > max')
+					},
+				},
+			),
+		).toThrow(RangeError)
+
+		expect(() =>
+			door.resolveOptions(
+				undefined,
+				{ a: door.defaultOption(door.isInteger, 1) },
+				{ compute: () => [] },
+			),
+		).toThrow(/computed options must be a plain record/u)
+
+		const maxGroup = Array.from({ length: door.GUARD_DEPTH_LIMIT }).reduce<door.OptionField>(
+			(child) => door.groupOption({ child }),
+			door.defaultOption(door.isInteger, 1),
+		)
+		expect(() => door.resolveOptionFields(undefined, { root: maxGroup })).not.toThrow()
+		expect(() =>
+			door.resolveOptionFields(undefined, { root: door.groupOption({ overflow: maxGroup }) }),
+		).toThrow(/exceeded depth limit/u)
+	})
+
+	it('reads own getters once, preserves read causes, refuses unknown keys and non-records', () => {
+		const getterCalls = { count: 0 }
+		const fields = { size: door.requiredOption(door.isInteger) }
+		const ok = door.resolveOptions(
+			Object.defineProperty({}, 'size', {
+				enumerable: true,
+				get() {
+					getterCalls.count += 1
+					return 8
+				},
+			}),
+			fields,
+		)
+		expect(ok).toEqual({ size: 8 })
+		expect(getterCalls.count).toBe(1)
+
+		const getterBoom = new Error('boom getter')
+		const collectedFaults: door.OptionFault[] = []
+
+		expect(() =>
+			door.resolveOptions(123, fields, {
+				refuse: (fault) => {
+					collectedFaults.push(fault)
+					return door.optionFaultToError(fault, 'openPool')
+				},
+			}),
+		).toThrow(/options must be a plain record/u)
+		expect(() =>
+			door.resolveOptions(
+				Object.defineProperty({}, 'size', {
+					enumerable: true,
+					get() {
+						throw getterBoom
+					},
+				}),
+				fields,
+				{
+					refuse: (fault) => {
+						collectedFaults.push(fault)
+						return door.optionFaultToError(fault, 'openPool')
+					},
+				},
+			),
+		).toThrow(/size could not be read/u)
+		expect(() =>
+			door.resolveOptions({ size: 1, typo: true }, fields, {
+				refuse: (fault) => {
+					collectedFaults.push(fault)
+					return door.optionFaultToError(fault, 'openPool')
+				},
+			}),
+		).toThrow(/unknown option "typo"; expected size/u)
+		expect(() =>
+			door.resolveOptions({ [Symbol('extra')]: 1 }, fields, {
+				refuse: (fault) => {
+					collectedFaults.push(fault)
+					return door.optionFaultToError(fault, 'openPool')
+				},
+			}),
+		).toThrow(/unknown option/u)
+		expect(() =>
+			door.resolveOptions({}, fields, {
+				refuse: (fault) => {
+					collectedFaults.push(fault)
+					return door.optionFaultToError(fault, 'openPool')
+				},
+			}),
+		).toThrow(/missing required option size/u)
+		expect(() =>
+			door.resolveOptions(
+				{ size: 'nope' },
+				{ size: door.requiredOption(door.isInteger, { limit: 'an integer' }) },
+				{
+					refuse: (fault) => {
+						collectedFaults.push(fault)
+						return door.optionFaultToError(fault, 'openPool')
+					},
+				},
+			),
+		).toThrow(/size must be an integer/u)
+
+		expect(collectedFaults.map((fault) => fault.reason)).toEqual([
+			'record',
+			'read',
+			'unknown',
+			'unknown',
+			'missing',
+			'invalid',
+		])
+		expect(collectedFaults[1]?.cause).toBe(getterBoom)
+		expect(collectedFaults[2]?.known).toEqual(['size'])
+
+		expect(door.optionFaultToError({ reason: 'record', path: [], received: [] }, 'door').code).toBe(
+			'structure',
+		)
+		expect(
+			door.optionFaultToError({ reason: 'read', path: ['nested', 'a'], cause: getterBoom }, 'door')
+				.cause,
+		).toBe(getterBoom)
+		expect(
+			door.optionFaultToError({ reason: 'unknown', path: ['x'], key: 'x' }, 'door').message,
+		).toContain('expected none')
+		expect(
+			door.optionFaultToError({ reason: 'missing', path: 'token', key: 'token' }, 'door').message,
+		).toContain('missing required option token')
+		expect(
+			door.optionFaultToError({ reason: 'invalid', path: ['size'], received: -5 }, 'door').code,
+		).toBe('bound')
+	})
+
+	it('ignores Object.prototype pollution across source, config, and fault objects', () => {
+		pollutePrototypeData('size', 999, () => {
+			expect(() => door.resolveOptions({}, { size: door.requiredOption(door.isInteger) })).toThrow(
+				/missing required option size/u,
+			)
+			expect(
+				door.resolveOptions(undefined, { size: door.defaultOption(door.isInteger, 12) }),
+			).toEqual({ size: 12 })
+		})
+		pollutePrototypeData('door', 'pollutedDoor', () => {
+			const err = door.optionFaultToError({ reason: 'missing', path: ['port'] })
+			expect(err.message).toBe('resolveOptions: missing required option port')
+		})
+		pollutePrototypeData('limit', 'polluted limit', () => {
+			const err = door.optionFaultToError({ reason: 'missing', path: ['port'] })
+			expect(err.context).toEqual({ path: ['port'] })
+		})
+		pollutePrototypeData(
+			'normalize',
+			() => 'polluted',
+			() => {
+				const resolved = door.resolveOptions(undefined, {
+					size: door.defaultOption(door.isInteger, 12),
+				})
+				expect(resolved).toEqual({ size: 12 })
+			},
+		)
+	})
+
+	it('strips undefined values in pickDefined while checking record brand before reading keys', () => {
+		const empty = door.pickDefined(undefined)
+		expect(empty).toEqual({})
+		expect(Object.isFrozen(empty)).toBe(true)
+
+		const reads = { count: 0 }
+		const defined = door.pickDefined({
+			zero: 0,
+			blank: '',
+			flag: false,
+			nothing: null,
+			dropped: undefined,
+			get lazyProp() {
+				reads.count += 1
+				return 'once'
+			},
+		})
+		expect(reads.count).toBe(1)
+		expect(defined).toEqual({ zero: 0, blank: '', flag: false, nothing: null, lazyProp: 'once' })
+		expect(Object.hasOwn(defined, 'dropped')).toBe(false)
+		expect(Object.isFrozen(defined)).toBe(true)
+
+		class BadRecord {
+			get trap() {
+				throw new Error('must not run')
+			}
+		}
+		expect(() => door.pickDefined(new BadRecord())).toThrow(
+			/pickDefined: source must be a plain record/u,
+		)
+		expect(() =>
+			door.pickDefined({
+				get fail() {
+					throw new Error('getter trap')
+				},
+			}),
+		).toThrow(/could not be read/u)
+	})
+
+	it('preserves generic callback inference and OptionFieldsFor alignment', () => {
+		const fields = {
+			size: door.defaultOption(door.isInteger, 8),
+			label: door.optionalOption(door.isString),
+			onItem: door.optionalOption((value): value is (item: string) => void =>
+				door.isFunction(value),
+			),
+		} satisfies door.OptionFieldsFor<PoolTestOptions<string>>
+		const exact: door.ExactOptionKeys<typeof fields, PoolTestOptions<string>> = fields
+		const rawCheck: door.OptionSource<PoolTestOptions<string>> = { size: 4 }
+		expect(rawCheck.size).toBe(4)
+		const config = door.resolveOptions({ size: 4, onItem: (item: string) => item }, exact)
+		expect(config.size).toBe(4)
+		expect(config.onItem?.('ok')).toBe('ok')
+	})
+})

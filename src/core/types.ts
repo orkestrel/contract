@@ -1800,3 +1800,234 @@ export interface ContractCompilerInterface<S extends ContractShape> {
 	/** Returns the frozen bundle whose values are the artifacts declared earlier. */
 	readonly contract: ContractInterface<Infer<S>>
 }
+
+// === Constructor options
+
+/** Classifies a field declaration handled by option resolution. */
+export type OptionCategory = 'required' | 'optional' | 'default' | 'lazy' | 'group'
+
+/** Classifies why option resolution refused an input. */
+export type OptionFaultReason = 'record' | 'read' | 'unknown' | 'missing' | 'invalid'
+
+/** Describes a single failure observed while resolving constructor options. */
+export interface OptionFault {
+	/** Names the structural or value failure reason. */
+	readonly reason: OptionFaultReason
+	/** Locates the failing option path relative to the root object. */
+	readonly path: FieldPath
+	/** Names the option key involved when applicable. */
+	readonly key?: string
+	/** States the descriptive limit applied to the field when supplied. */
+	readonly limit?: string
+	/** Lists the declared keys when an unknown option key is reported. */
+	readonly known?: readonly string[]
+	/** Carries the raw observed value when a value check failed. */
+	readonly received?: unknown
+	/** Carries the originating error thrown while reading a container or key. */
+	readonly cause?: unknown
+}
+
+/** Configures an optional post-validation normalization step on an option field. */
+export interface OptionNormalizeOptions<TValue, TNormalized = TValue> {
+	/** Transforms a validated value before storing it in the resolved record. */
+	readonly normalize?: (value: TValue) => TNormalized
+}
+
+/** Configures validation metadata and normalization for one option field. */
+export interface OptionFieldOptions<TValue, TNormalized = TValue> extends OptionNormalizeOptions<
+	TValue,
+	TNormalized
+> {
+	/** States the descriptive constraint included in invalid-option diagnostics. */
+	readonly limit?: string
+}
+
+/** Maps an option fault to the domain error that resolution throws. */
+export type OptionRefusalHandler = (fault: OptionFault) => Error
+
+/** Validates cross-field invariants on an already resolved options record. */
+export type OptionCheckHandler<TResolved extends object> = (resolved: TResolved) => void
+
+/** Derives additional immutable properties from an already resolved options record. */
+export type OptionComputeHandler<TResolved extends object, TComputed extends object> = (
+	resolved: TResolved,
+) => TComputed
+
+/** Configures resolution diagnostics, cross-field checks, and computed properties. */
+export interface OptionResolutionOptions<
+	TResolved extends object,
+	TComputed extends object = Record<never, never>,
+> {
+	/** Names the public entry point used in default error messages. */
+	readonly door?: string
+	/** Prefixes fault paths when resolving a sub-structure. */
+	readonly path?: FieldPath
+	/** Overrides default fault-to-error mapping with a domain error builder. */
+	readonly refuse?: OptionRefusalHandler
+	/** Validates relationships across resolved fields after individual resolution. */
+	readonly check?: OptionCheckHandler<TResolved>
+	/** Computes derived properties added to the returned frozen options object. */
+	readonly compute?: OptionComputeHandler<TResolved, TComputed>
+}
+
+/** Describes a mandatory option field validated by a guard. */
+export interface RequiredOptionField<TValue, TNormalized = TValue, TParam = TValue> {
+	/** Identifies this descriptor as a required field. */
+	readonly category: 'required'
+	/** Marks the field as always present when resolved. */
+	readonly optional: false
+	/** Validates raw input supplied for this option. */
+	readonly guard: Guard<TValue>
+	/** States the optional descriptive limit shown on failure. */
+	readonly limit?: string
+	/** Transforms a validated value before inclusion. */
+	readonly normalize?: (value: TParam) => TNormalized
+}
+
+/** Describes an optional option field omitted from the output when `undefined`. */
+export interface OptionalOptionField<TValue, TNormalized = TValue, TParam = TValue> {
+	/** Identifies this descriptor as an optional field. */
+	readonly category: 'optional'
+	/** Marks the field as omitted when absent or `undefined`. */
+	readonly optional: true
+	/** Validates non-`undefined` input supplied for this option. */
+	readonly guard: Guard<TValue>
+	/** States the optional descriptive limit shown on failure. */
+	readonly limit?: string
+	/** Transforms a validated value before inclusion. */
+	readonly normalize?: (value: TParam) => TNormalized
+}
+
+/** Describes an option field with an eager fallback applied only when `undefined`. */
+export interface DefaultOptionField<TValue, TNormalized = TValue, TParam = TValue> {
+	/** Identifies this descriptor as a statically defaulted field. */
+	readonly category: 'default'
+	/** Marks the field as always present when resolved. */
+	readonly optional: false
+	/** Validates caller input as well as the eagerly checked fallback. */
+	readonly guard: Guard<TValue>
+	/** Supplies the fallback value used when input is absent or `undefined`. */
+	readonly fallback: TValue
+	/** States the optional descriptive limit shown on failure. */
+	readonly limit?: string
+	/** Transforms a validated value before inclusion. */
+	readonly normalize?: (value: TParam) => TNormalized
+}
+
+/** Describes an option field whose fallback is created lazily on `undefined`. */
+export interface LazyOptionField<TValue, TNormalized = TValue, TParam = TValue> {
+	/** Identifies this descriptor as a lazily defaulted field. */
+	readonly category: 'lazy'
+	/** Marks the field as always present when resolved. */
+	readonly optional: false
+	/** Validates caller input as well as values produced by `create`. */
+	readonly guard: Guard<TValue>
+	/** Produces the default value only when caller input is absent or `undefined`. */
+	readonly create: () => TValue
+	/** States the optional descriptive limit shown on failure. */
+	readonly limit?: string
+	/** Transforms a validated value before inclusion. */
+	readonly normalize?: (value: TParam) => TNormalized
+}
+
+/** Describes a nested plain-record option group resolved recursively by field schema. */
+export interface GroupOptionField<
+	TFields extends OptionFieldMap = OptionFieldMap,
+	TOptional extends boolean = boolean,
+	TNormalized = ResolvedOptionMap<TFields>,
+	TParam = ResolvedOptionMap<TFields>,
+> {
+	/** Identifies this descriptor as a nested group field. */
+	readonly category: 'group'
+	/** Marks whether absent or `undefined` group input omits the entire group key. */
+	readonly optional: TOptional
+	/** Declares the field schema resolved recursively for this group. */
+	readonly fields: TFields
+	/** Transforms the resolved nested record before storing it under the group key. */
+	readonly normalize?: (value: TParam) => TNormalized
+}
+
+/** Unites all option field descriptor forms recognized by option resolution. */
+export type OptionField =
+	| RequiredOptionField<unknown, unknown, never>
+	| OptionalOptionField<unknown, unknown, never>
+	| DefaultOptionField<unknown, unknown, never>
+	| LazyOptionField<unknown, unknown, never>
+	| GroupOptionField<OptionFieldMap, boolean, unknown, never>
+
+/** Maps option names to their declared field descriptors. */
+export type OptionFieldMap = Readonly<Record<string, OptionField>>
+
+/** Accepts a partial or undefined source record whose own keys may hold `undefined`. */
+export type OptionSource<TOptions extends object> =
+	| {
+			readonly [K in keyof TOptions]?: TOptions[K] | undefined
+	  }
+	| undefined
+
+/** Extracts the resolved value type produced by one field descriptor. */
+export type ResolvedOptionField<TField> =
+	TField extends RequiredOptionField<unknown, infer TNormalized, never>
+		? TNormalized
+		: TField extends OptionalOptionField<unknown, infer TNormalized, never>
+			? TNormalized
+			: TField extends DefaultOptionField<unknown, infer TNormalized, never>
+				? TNormalized
+				: TField extends LazyOptionField<unknown, infer TNormalized, never>
+					? TNormalized
+					: TField extends GroupOptionField<OptionFieldMap, boolean, infer TNormalized, never>
+						? TNormalized
+						: never
+
+/** Selects keys from a field map whose descriptors yield optional properties. */
+export type OptionalOptionKeys<TFields extends OptionFieldMap> = {
+	[K in keyof TFields]-?: TFields[K] extends { readonly optional: true } ? K : never
+}[keyof TFields]
+
+/** Computes the frozen object type resolved from a field descriptor map. */
+export type ResolvedOptionMap<TFields extends OptionFieldMap> = {
+	readonly [K in Exclude<keyof TFields, OptionalOptionKeys<TFields>>]: ResolvedOptionField<
+		TFields[K]
+	>
+} & {
+	readonly [K in OptionalOptionKeys<TFields>]?: ResolvedOptionField<TFields[K]>
+}
+
+/** Combines a resolved field map with any derived properties returned by `compute`. */
+export type ResolvedOptions<
+	TFields extends OptionFieldMap,
+	TComputed extends object = Record<never, never>,
+> = keyof TComputed extends never
+	? ResolvedOptionMap<TFields>
+	: Omit<ResolvedOptionMap<TFields>, keyof TComputed> & {
+			readonly [K in keyof TComputed]: TComputed[K]
+		}
+
+/** Constrains a field map so every key and resolved output aligns with `TOptions`. */
+export type OptionFieldsFor<TOptions extends object> = {
+	readonly [K in keyof TOptions]-?:
+		| RequiredOptionField<unknown, Exclude<TOptions[K], undefined>, never>
+		| DefaultOptionField<unknown, Exclude<TOptions[K], undefined>, never>
+		| LazyOptionField<unknown, Exclude<TOptions[K], undefined>, never>
+		| GroupOptionField<OptionFieldMap, false, Exclude<TOptions[K], undefined>, never>
+		| (undefined extends TOptions[K]
+				? | OptionalOptionField<unknown, Exclude<TOptions[K], undefined>, never>
+					| GroupOptionField<OptionFieldMap, true, Exclude<TOptions[K], undefined>, never>
+				: never)
+}
+
+/** Verifies at the type level that `TFields` declares the exact keys of `TOptions`. */
+export type ExactOptionKeys<TFields extends OptionFieldMap, TOptions extends object> =
+	Exclude<keyof TFields, keyof TOptions> extends never
+		? Exclude<keyof TOptions, keyof TFields> extends never
+			? TFields
+			: never
+		: never
+
+/** Produces a partial readonly record with `undefined` value possibilities stripped. */
+export type DefinedPick<T extends object> = {
+	readonly [K in keyof T as Exclude<T[K], undefined> extends never ? never : K]?: Exclude<
+		T[K],
+		undefined
+	>
+}

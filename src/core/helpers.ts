@@ -8,6 +8,8 @@ import type {
 	ContractRepair,
 	ContractRefusal,
 	ContractInterface,
+	DefaultOptionField,
+	DefinedPick,
 	FaultTextOptions,
 	ContractShape,
 	EntryCollectorFunction,
@@ -15,18 +17,31 @@ import type {
 	Fault,
 	FaultKind,
 	FieldPath,
+	GroupOptionField,
 	Guard,
 	GuardShapeRead,
 	GuardsShape,
 	JSONSchema,
 	JSONValue,
 	KeyStep,
+	LazyOptionField,
 	LengthReader,
 	NumberShape,
 	NumberShapeOptions,
+	OptionFault,
+	OptionField,
+	OptionFieldMap,
+	OptionFieldOptions,
+	OptionNormalizeOptions,
+	OptionRefusalHandler,
+	OptionResolutionOptions,
+	OptionalOptionField,
 	RandomFunction,
 	ReadValueOptions,
 	RefuseValueOptions,
+	RequiredOptionField,
+	ResolvedOptionMap,
+	ResolvedOptions,
 	Result,
 	SampleMemo,
 	SchemaFormat,
@@ -56,6 +71,7 @@ import {
 	isError,
 	isBoolean,
 	isFiniteNumber,
+	isFunction,
 	isInteger,
 	isMap,
 	isNumber,
@@ -4722,4 +4738,754 @@ export function describeFaultLine(fault: AuditFault, schema: JSONSchema): string
 		),
 		['; '],
 	)
+}
+
+// === Constructor options
+
+/**
+ * Converts a structured {@link OptionFault} into a {@link ContractError}.
+ *
+ * @remarks
+ * Maps `'record'`, `'read'`, `'unknown'`, and `'missing'` faults to code `'structure'`,
+ * preserving any read `cause` when owned by the fault, and maps `'invalid'` faults to
+ * code `'bound'` with a safe {@link preview} of the offending value.
+ *
+ * @param fault - The option validation fault to format
+ * @param door - The public entry point named in the error message
+ * @returns The constructed {@link ContractError}, ready to throw
+ *
+ * @example
+ * ```ts
+ * optionFaultToError({ reason: 'missing', path: ['size'], key: 'size' }, 'createPool')
+ * ```
+ */
+export function optionFaultToError(fault: OptionFault, door = 'resolveOptions'): ContractError {
+	const segments: readonly string[] = isString(fault.path) ? [fault.path] : fault.path
+	const label = segments.length === 0 ? 'options' : renderPath(segments)
+	const faultKey = INTRINSICS.own(fault, 'key') ? fault.key : undefined
+	const faultKnown = INTRINSICS.own(fault, 'known') ? fault.known : undefined
+	const faultLimit = INTRINSICS.own(fault, 'limit') ? fault.limit : undefined
+	const faultReceived = INTRINSICS.own(fault, 'received') ? fault.received : undefined
+	if (fault.reason === 'record') {
+		return new ContractError(`${door}: ${label} must be a plain record`, {
+			code: 'structure',
+			context: { path: fault.path, received: preview(faultReceived) },
+		})
+	}
+	if (fault.reason === 'read') {
+		return new ContractError(`${door}: ${label} could not be read`, {
+			code: 'structure',
+			context: { path: fault.path },
+			...(INTRINSICS.own(fault, 'cause') ? { cause: fault.cause } : {}),
+		})
+	}
+	if (fault.reason === 'unknown') {
+		const keyText = faultKey ?? segments[segments.length - 1] ?? ''
+		const knownText =
+			faultKnown !== undefined && faultKnown.length > 0
+				? INTRINSICS.reflect.apply(INTRINSICS.join, faultKnown, [', '])
+				: 'none'
+		return new ContractError(`${door}: unknown option ${preview(keyText)}; expected ${knownText}`, {
+			code: 'structure',
+			context: { path: fault.path },
+		})
+	}
+	if (fault.reason === 'missing') {
+		return new ContractError(`${door}: missing required option ${label}`, {
+			code: 'structure',
+			context: {
+				path: fault.path,
+				...(faultLimit === undefined ? {} : { limit: faultLimit }),
+			},
+		})
+	}
+	const limitText = faultLimit ?? 'a valid option'
+	return new ContractError(`${door}: ${label} must be ${limitText}`, {
+		code: 'bound',
+		context: {
+			path: fault.path,
+			...(faultLimit === undefined ? {} : { limit: faultLimit }),
+			received: preview(faultReceived),
+		},
+	})
+}
+
+/**
+ * Declares a mandatory option field validated by a guard.
+ *
+ * @param guard - Type guard validating non-`undefined` caller input
+ * @param options - Optional limit description and post-validation normalization
+ * @returns An immutable required option field descriptor
+ *
+ * @example
+ * ```ts
+ * requiredOption((value): value is number => typeof value === 'number')
+ * ```
+ */
+export function requiredOption<TValue>(
+	guard: Guard<TValue>,
+	options?: { readonly limit?: string },
+): RequiredOptionField<TValue, TValue>
+export function requiredOption<TValue, TNormalized>(
+	guard: Guard<TValue>,
+	options: OptionFieldOptions<TValue, TNormalized> & {
+		readonly normalize: (value: TValue) => TNormalized
+	},
+): RequiredOptionField<TValue, TNormalized>
+export function requiredOption<TValue, TNormalized = TValue>(
+	guard: Guard<TValue>,
+	options?: OptionFieldOptions<TValue, TNormalized>,
+): RequiredOptionField<TValue, TNormalized> {
+	refuseValue(guard, isFunction, 'requiredOption', {
+		path: ['guard'],
+		limit: 'a function',
+		code: 'structure',
+	})
+	const limit =
+		options !== undefined && INTRINSICS.own(options, 'limit') ? options.limit : undefined
+	const normalize =
+		options !== undefined && INTRINSICS.own(options, 'normalize') ? options.normalize : undefined
+	return INTRINSICS.freeze({
+		category: 'required',
+		optional: false,
+		guard,
+		...(limit === undefined ? {} : { limit }),
+		...(normalize === undefined ? {} : { normalize }),
+	})
+}
+
+/**
+ * Declares an optional option field omitted from resolved output when absent or `undefined`.
+ *
+ * @param guard - Type guard validating non-`undefined` caller input
+ * @param options - Optional limit description and post-validation normalization
+ * @returns An immutable optional option field descriptor
+ *
+ * @example
+ * ```ts
+ * optionalOption((value): value is string => typeof value === 'string')
+ * ```
+ */
+export function optionalOption<TValue>(
+	guard: Guard<TValue>,
+	options?: { readonly limit?: string },
+): OptionalOptionField<TValue, TValue>
+export function optionalOption<TValue, TNormalized>(
+	guard: Guard<TValue>,
+	options: OptionFieldOptions<TValue, TNormalized> & {
+		readonly normalize: (value: TValue) => TNormalized
+	},
+): OptionalOptionField<TValue, TNormalized>
+export function optionalOption<TValue, TNormalized = TValue>(
+	guard: Guard<TValue>,
+	options?: OptionFieldOptions<TValue, TNormalized>,
+): OptionalOptionField<TValue, TNormalized> {
+	refuseValue(guard, isFunction, 'optionalOption', {
+		path: ['guard'],
+		limit: 'a function',
+		code: 'structure',
+	})
+	const limit =
+		options !== undefined && INTRINSICS.own(options, 'limit') ? options.limit : undefined
+	const normalize =
+		options !== undefined && INTRINSICS.own(options, 'normalize') ? options.normalize : undefined
+	return INTRINSICS.freeze({
+		category: 'optional',
+		optional: true,
+		guard,
+		...(limit === undefined ? {} : { limit }),
+		...(normalize === undefined ? {} : { normalize }),
+	})
+}
+
+/**
+ * Declares an option field with an eager static fallback used only when input is absent or `undefined`.
+ *
+ * @remarks
+ * Validates `fallback` immediately against `guard` so invalid defaults fail at declaration time
+ * with code `'structure'`. Non-`undefined` invalid caller values (including `null`) never fall
+ * back to `fallback`.
+ *
+ * @param guard - Type guard validating caller input and `fallback`
+ * @param fallback - Value used when input is absent or `undefined`
+ * @param options - Optional limit description and post-validation normalization
+ * @returns An immutable defaulted option field descriptor
+ *
+ * @example
+ * ```ts
+ * defaultOption((value): value is number => typeof value === 'number', 16)
+ * ```
+ */
+export function defaultOption<TValue>(
+	guard: Guard<TValue>,
+	fallback: TValue,
+	options?: { readonly limit?: string },
+): DefaultOptionField<TValue, TValue>
+export function defaultOption<TValue, TNormalized>(
+	guard: Guard<TValue>,
+	fallback: TValue,
+	options: OptionFieldOptions<TValue, TNormalized> & {
+		readonly normalize: (value: TValue) => TNormalized
+	},
+): DefaultOptionField<TValue, TNormalized>
+export function defaultOption<TValue, TNormalized = TValue>(
+	guard: Guard<TValue>,
+	fallback: TValue,
+	options?: OptionFieldOptions<TValue, TNormalized>,
+): DefaultOptionField<TValue, TNormalized> {
+	refuseValue(guard, isFunction, 'defaultOption', {
+		path: ['guard'],
+		limit: 'a function',
+		code: 'structure',
+	})
+	const limit =
+		options !== undefined && INTRINSICS.own(options, 'limit') ? options.limit : undefined
+	const normalize =
+		options !== undefined && INTRINSICS.own(options, 'normalize') ? options.normalize : undefined
+	refuseValue(fallback, guard, 'defaultOption', {
+		path: ['fallback'],
+		limit: limit ?? 'a valid default option',
+		code: 'structure',
+	})
+	return INTRINSICS.freeze({
+		category: 'default',
+		optional: false,
+		guard,
+		fallback,
+		...(limit === undefined ? {} : { limit }),
+		...(normalize === undefined ? {} : { normalize }),
+	})
+}
+
+/**
+ * Declares an option field whose fallback value is created lazily only when input is absent or `undefined`.
+ *
+ * @remarks
+ * `create` does not execute when caller input is defined. When invoked, the returned value must
+ * satisfy `guard`, and any domain error thrown by `create` propagates directly.
+ *
+ * @param guard - Type guard validating caller input and created defaults
+ * @param create - Factory invoked only when input is absent or `undefined`
+ * @param options - Optional limit description and post-validation normalization
+ * @returns An immutable lazy option field descriptor
+ *
+ * @example
+ * ```ts
+ * lazyOption((value): value is Map<string, number> => value instanceof Map, () => new Map())
+ * ```
+ */
+export function lazyOption<TValue>(
+	guard: Guard<TValue>,
+	create: () => TValue,
+	options?: { readonly limit?: string },
+): LazyOptionField<TValue, TValue>
+export function lazyOption<TValue, TNormalized>(
+	guard: Guard<TValue>,
+	create: () => TValue,
+	options: OptionFieldOptions<TValue, TNormalized> & {
+		readonly normalize: (value: TValue) => TNormalized
+	},
+): LazyOptionField<TValue, TNormalized>
+export function lazyOption<TValue, TNormalized = TValue>(
+	guard: Guard<TValue>,
+	create: () => TValue,
+	options?: OptionFieldOptions<TValue, TNormalized>,
+): LazyOptionField<TValue, TNormalized> {
+	refuseValue(guard, isFunction, 'lazyOption', {
+		path: ['guard'],
+		limit: 'a function',
+		code: 'structure',
+	})
+	refuseValue(create, isFunction, 'lazyOption', {
+		path: ['create'],
+		limit: 'a function',
+		code: 'structure',
+	})
+	const limit =
+		options !== undefined && INTRINSICS.own(options, 'limit') ? options.limit : undefined
+	const normalize =
+		options !== undefined && INTRINSICS.own(options, 'normalize') ? options.normalize : undefined
+	return INTRINSICS.freeze({
+		category: 'lazy',
+		optional: false,
+		guard,
+		create,
+		...(limit === undefined ? {} : { limit }),
+		...(normalize === undefined ? {} : { normalize }),
+	})
+}
+
+/**
+ * Declares a nested plain-record option group resolved recursively even when input is `undefined`.
+ *
+ * @param fields - Field schema for the nested plain record
+ * @param options - Optional normalization applied to the resolved nested record
+ * @returns An immutable required option group descriptor
+ *
+ * @example
+ * ```ts
+ * groupOption({ retries: defaultOption((value): value is number => typeof value === 'number', 3) })
+ * ```
+ */
+export function groupOption<TFields extends OptionFieldMap>(
+	fields: TFields,
+): GroupOptionField<TFields, false, ResolvedOptionMap<TFields>>
+export function groupOption<TFields extends OptionFieldMap, TNormalized>(
+	fields: TFields,
+	options: OptionNormalizeOptions<ResolvedOptionMap<TFields>, TNormalized> & {
+		readonly normalize: (value: ResolvedOptionMap<TFields>) => TNormalized
+	},
+): GroupOptionField<TFields, false, TNormalized>
+export function groupOption<
+	TFields extends OptionFieldMap,
+	TNormalized = ResolvedOptionMap<TFields>,
+>(
+	fields: TFields,
+	options?: OptionNormalizeOptions<ResolvedOptionMap<TFields>, TNormalized>,
+): GroupOptionField<TFields, false, TNormalized> {
+	if (!isRecord(fields)) {
+		throw new ContractError('groupOption: fields must be a plain record', {
+			code: 'structure',
+			context: { path: ['fields'], received: preview(fields) },
+		})
+	}
+	const normalize =
+		options !== undefined && INTRINSICS.own(options, 'normalize') ? options.normalize : undefined
+	return INTRINSICS.freeze({
+		category: 'group',
+		optional: false,
+		fields,
+		...(normalize === undefined ? {} : { normalize }),
+	})
+}
+
+/**
+ * Declares an optional nested plain-record option group omitted when input is absent or `undefined`.
+ *
+ * @param fields - Field schema for the nested plain record when provided
+ * @param options - Optional normalization applied to the resolved nested record
+ * @returns An immutable optional option group descriptor
+ *
+ * @example
+ * ```ts
+ * optionalGroupOption({ timeoutMs: requiredOption((value): value is number => typeof value === 'number') })
+ * ```
+ */
+export function optionalGroupOption<TFields extends OptionFieldMap>(
+	fields: TFields,
+): GroupOptionField<TFields, true, ResolvedOptionMap<TFields>>
+export function optionalGroupOption<TFields extends OptionFieldMap, TNormalized>(
+	fields: TFields,
+	options: OptionNormalizeOptions<ResolvedOptionMap<TFields>, TNormalized> & {
+		readonly normalize: (value: ResolvedOptionMap<TFields>) => TNormalized
+	},
+): GroupOptionField<TFields, true, TNormalized>
+export function optionalGroupOption<
+	TFields extends OptionFieldMap,
+	TNormalized = ResolvedOptionMap<TFields>,
+>(
+	fields: TFields,
+	options?: OptionNormalizeOptions<ResolvedOptionMap<TFields>, TNormalized>,
+): GroupOptionField<TFields, true, TNormalized> {
+	if (!isRecord(fields)) {
+		throw new ContractError('optionalGroupOption: fields must be a plain record', {
+			code: 'structure',
+			context: { path: ['fields'], received: preview(fields) },
+		})
+	}
+	const normalize =
+		options !== undefined && INTRINSICS.own(options, 'normalize') ? options.normalize : undefined
+	return INTRINSICS.freeze({
+		category: 'group',
+		optional: true,
+		fields,
+		...(normalize === undefined ? {} : { normalize }),
+	})
+}
+
+/**
+ * Resolves and validates one level of declarative option fields into a frozen plain record.
+ *
+ * @remarks
+ * Inspects `source` once per declared own key through {@link INTRINSICS} so prototype pollution
+ * has no effect, read-only own getters run once, and proxy read failures surface as `'read'`
+ * faults with the originating `cause`. Nested groups recurse up to {@link GUARD_DEPTH_LIMIT}.
+ *
+ * @param source - Caller-supplied options input or `undefined`
+ * @param fields - Declarative field descriptor map
+ * @param options - Diagnostic door, base path, and refusal mapper overrides
+ * @param depth - Current nesting depth tracked across recursive group resolution
+ * @returns A frozen resolved plain record with optional omitted keys left absent
+ *
+ * @example
+ * ```ts
+ * resolveOptionFields(undefined, { size: defaultOption((v): v is number => typeof v === 'number', 8) })
+ * ```
+ */
+export function resolveOptionFields<TFields extends OptionFieldMap>(
+	source: unknown,
+	fields: TFields,
+	options?: Pick<OptionResolutionOptions<ResolvedOptionMap<TFields>>, 'door' | 'path' | 'refuse'>,
+	depth = 0,
+): ResolvedOptionMap<TFields> {
+	const door =
+		options !== undefined && INTRINSICS.own(options, 'door') && options.door !== undefined
+			? options.door
+			: 'resolveOptions'
+	const rawPath =
+		options !== undefined && INTRINSICS.own(options, 'path') ? options.path : undefined
+	const basePath: readonly string[] =
+		rawPath === undefined ? [] : isString(rawPath) ? [rawPath] : rawPath
+	const refuse: OptionRefusalHandler | undefined =
+		options !== undefined && INTRINSICS.own(options, 'refuse') ? options.refuse : undefined
+	if (!isRecord(fields)) {
+		throw new ContractError(`${door}: fields must be a plain record`, {
+			code: 'structure',
+			context: { path: basePath, received: preview(fields) },
+		})
+	}
+	if (!isInteger(depth) || depth < 0 || depth > GUARD_DEPTH_LIMIT) {
+		throw new ContractError(
+			`${door}: ${basePath.length === 0 ? 'options' : renderPath(basePath)} exceeded depth limit ${GUARD_DEPTH_LIMIT}`,
+			{
+				code: 'expansion',
+				context: { path: basePath, limit: GUARD_DEPTH_LIMIT },
+			},
+		)
+	}
+	const fieldKeys: readonly string[] = INTRINSICS.keys(fields)
+	const rawValues: Record<string, unknown> = INTRINSICS.create(null)
+	if (source !== undefined) {
+		if (!isObject(source)) {
+			const fault: OptionFault = { reason: 'record', path: basePath, received: source }
+			if (refuse !== undefined) throw refuse(fault)
+			throw optionFaultToError(fault, door)
+		}
+		const inspection = attempt(() =>
+			matchesRecordBrand(source) ? INTRINSICS.reflect.members(source) : undefined,
+		)
+		if (!isSuccess(inspection)) {
+			const fault: OptionFault = { reason: 'read', path: basePath, cause: inspection.error }
+			if (refuse !== undefined) throw refuse(fault)
+			throw optionFaultToError(fault, door)
+		}
+		if (inspection.value === undefined) {
+			const fault: OptionFault = { reason: 'record', path: basePath, received: source }
+			if (refuse !== undefined) throw refuse(fault)
+			throw optionFaultToError(fault, door)
+		}
+		const ownKeys = inspection.value
+		for (const index of iterateIndices(() => ownKeys.length)) {
+			const rawKey = ownKeys[index]
+			if (rawKey === undefined) continue
+			if (
+				isString(rawKey) &&
+				INTRINSICS.reflect.apply(INTRINSICS.some, fieldKeys, [
+					(declared: string) => declared === rawKey,
+				])
+			) {
+				continue
+			}
+			const keyText = isString(rawKey) ? rawKey : preview(rawKey)
+			const fault: OptionFault = {
+				reason: 'unknown',
+				path: buildChildPath(basePath, keyText),
+				key: keyText,
+				known: fieldKeys,
+			}
+			if (refuse !== undefined) throw refuse(fault)
+			throw optionFaultToError(fault, door)
+		}
+		for (const index of iterateIndices(() => fieldKeys.length)) {
+			const key = fieldKeys[index]
+			if (key === undefined) continue
+			const readOutcome = attempt(() =>
+				INTRINSICS.own(source, key) ? INTRINSICS.reflect.read(source, key) : undefined,
+			)
+			if (!isSuccess(readOutcome)) {
+				const fault: OptionFault = {
+					reason: 'read',
+					path: buildChildPath(basePath, key),
+					key,
+					cause: readOutcome.error,
+				}
+				if (refuse !== undefined) throw refuse(fault)
+				throw optionFaultToError(fault, door)
+			}
+			INTRINSICS.reflect.define(rawValues, key, {
+				value: readOutcome.value,
+				enumerable: true,
+				configurable: true,
+				writable: true,
+			})
+		}
+	}
+	const observedEntries = INTRINSICS.from(
+		iterateIndices(() => fieldKeys.length),
+		(index): readonly [string, unknown] | undefined => {
+			const key = fieldKeys[index]
+			if (key === undefined) return undefined
+			const field: OptionField | undefined = fields[key]
+			if (field === undefined) return undefined
+			const childPath = buildChildPath(basePath, key)
+			const raw = source === undefined ? undefined : INTRINSICS.reflect.read(rawValues, key)
+			const fieldNormalize = INTRINSICS.own(field, 'normalize') ? field.normalize : undefined
+			if (field.category === 'group') {
+				if (field.optional && raw === undefined) return undefined
+				const resolvedGroup = resolveOptionFields(
+					raw,
+					field.fields,
+					{
+						door,
+						path: childPath,
+						...(refuse === undefined ? {} : { refuse }),
+					},
+					depth + 1,
+				)
+				const normalizedGroup =
+					fieldNormalize === undefined
+						? resolvedGroup
+						: INTRINSICS.reflect.apply(fieldNormalize, undefined, [resolvedGroup])
+				return [key, normalizedGroup]
+			}
+			const fieldLimit = INTRINSICS.own(field, 'limit') ? field.limit : undefined
+			if (field.category === 'optional' && raw === undefined) return undefined
+			if (field.category === 'required' && raw === undefined) {
+				const fault: OptionFault = {
+					reason: 'missing',
+					path: childPath,
+					key,
+					...(fieldLimit === undefined ? {} : { limit: fieldLimit }),
+				}
+				if (refuse !== undefined) throw refuse(fault)
+				throw optionFaultToError(fault, door)
+			}
+			const candidate =
+				raw !== undefined
+					? raw
+					: field.category === 'default'
+						? field.fallback
+						: field.category === 'lazy'
+							? INTRINSICS.reflect.apply(field.create, undefined, [])
+							: undefined
+			if (!holds(() => INTRINSICS.reflect.apply(field.guard, undefined, [candidate]) === true)) {
+				const fault: OptionFault = {
+					reason: 'invalid',
+					path: childPath,
+					key,
+					...(fieldLimit === undefined ? {} : { limit: fieldLimit }),
+					received: candidate,
+				}
+				if (refuse !== undefined) throw refuse(fault)
+				throw optionFaultToError(fault, door)
+			}
+			const normalized =
+				fieldNormalize === undefined
+					? candidate
+					: INTRINSICS.reflect.apply(fieldNormalize, undefined, [candidate])
+			return [key, normalized]
+		},
+	)
+	const pairs = INTRINSICS.reflect.apply(INTRINSICS.select, readIndexView(observedEntries), [
+		(entry: unknown) => entry !== undefined,
+	])
+	const descriptors = INTRINSICS.reflect.apply(INTRINSICS.project, readIndexView(pairs), [
+		(pair: readonly [string, unknown]) => [
+			pair[0],
+			{ value: pair[1], enumerable: true, configurable: true, writable: true },
+		],
+	])
+	const snapshot: ResolvedOptionMap<TFields> = INTRINSICS.create(
+		INTRINSICS.base,
+		INTRINSICS.record<PropertyDescriptor>({
+			[Symbol.iterator]: INTRINSICS.reflect.apply(INTRINSICS.bind, INTRINSICS.iterator, [
+				descriptors,
+			]),
+		}),
+	)
+	INTRINSICS.freeze(snapshot)
+	return snapshot
+}
+
+/**
+ * Resolves declarative constructor options, applies cross-field checks, and derives computed properties.
+ *
+ * @remarks
+ * Delegates per-field validation, read-once extraction, and nested groups to {@link resolveOptionFields},
+ * then executes optional `check` and `compute` hooks with domain errors preserved untouched. The returned
+ * container record is frozen; non-group field values retain caller identity and mutability.
+ *
+ * @param source - Caller-supplied constructor options object or `undefined`
+ * @param fields - Declarative field schema describing expected option keys and behavior
+ * @param options - Resolution hooks (`door`, `path`, `refuse`, `check`, `compute`)
+ * @returns A frozen resolved options record combining normalized fields and computed keys
+ *
+ * @example
+ * ```ts
+ * resolveOptions({ min: 2, max: 8 }, { min: requiredOption(isFiniteNumber), max: requiredOption(isFiniteNumber) })
+ * ```
+ */
+export function resolveOptions<
+	TFields extends OptionFieldMap,
+	TComputed extends object = Record<never, never>,
+>(
+	source: unknown,
+	fields: TFields,
+	options?: OptionResolutionOptions<NoInfer<ResolvedOptionMap<TFields>>, TComputed>,
+): ResolvedOptions<TFields, TComputed> {
+	const door =
+		options !== undefined && INTRINSICS.own(options, 'door') && options.door !== undefined
+			? options.door
+			: 'resolveOptions'
+	const path = options !== undefined && INTRINSICS.own(options, 'path') ? options.path : undefined
+	const refuse =
+		options !== undefined && INTRINSICS.own(options, 'refuse') ? options.refuse : undefined
+	const check =
+		options !== undefined && INTRINSICS.own(options, 'check') ? options.check : undefined
+	const compute =
+		options !== undefined && INTRINSICS.own(options, 'compute') ? options.compute : undefined
+	const resolved = resolveOptionFields(source, fields, {
+		door,
+		...(path === undefined ? {} : { path }),
+		...(refuse === undefined ? {} : { refuse }),
+	})
+	if (check !== undefined) {
+		INTRINSICS.reflect.apply(check, undefined, [resolved])
+	}
+	const computed: unknown =
+		compute === undefined ? undefined : INTRINSICS.reflect.apply(compute, undefined, [resolved])
+	if (computed !== undefined && !isRecord(computed)) {
+		throw new ContractError(`${door}: computed options must be a plain record`, {
+			code: 'structure',
+			context: { received: preview(computed) },
+		})
+	}
+	const baseKeys = INTRINSICS.keys(resolved)
+	const computedKeys: readonly string[] = computed === undefined ? [] : INTRINSICS.keys(computed)
+	const retainedBase =
+		computed === undefined
+			? baseKeys
+			: INTRINSICS.reflect.apply(INTRINSICS.select, readIndexView(baseKeys), [
+					(key: string) => !INTRINSICS.own(computed, key),
+				])
+	const baseDescriptors = INTRINSICS.reflect.apply(
+		INTRINSICS.project,
+		readIndexView(retainedBase),
+		[
+			(key: string) => [
+				key,
+				{
+					value: INTRINSICS.reflect.read(resolved, key),
+					enumerable: true,
+					configurable: true,
+					writable: true,
+				},
+			],
+		],
+	)
+	const computedDescriptors =
+		computed === undefined
+			? []
+			: INTRINSICS.reflect.apply(INTRINSICS.project, readIndexView(computedKeys), [
+					(key: string) => [
+						key,
+						{
+							value: INTRINSICS.reflect.read(computed, key),
+							enumerable: true,
+							configurable: true,
+							writable: true,
+						},
+					],
+				])
+	const mergedDescriptors = INTRINSICS.from(
+		iterateIndices(() => baseDescriptors.length + computedDescriptors.length),
+		(index) =>
+			index < baseDescriptors.length
+				? baseDescriptors[index]
+				: computedDescriptors[index - baseDescriptors.length],
+	)
+	const merged: ResolvedOptions<TFields, TComputed> = INTRINSICS.create(
+		INTRINSICS.base,
+		INTRINSICS.record<PropertyDescriptor>({
+			[Symbol.iterator]: INTRINSICS.reflect.apply(INTRINSICS.bind, INTRINSICS.iterator, [
+				mergedDescriptors,
+			]),
+		}),
+	)
+	INTRINSICS.freeze(merged)
+	return merged
+}
+
+/**
+ * Copies every defined own enumerable property from a plain record into a frozen object.
+ *
+ * @remarks
+ * Omits keys whose value is `undefined` so forwarding option bags stays compatible with
+ * `exactOptionalPropertyTypes`. Returns an empty frozen record when `source` is `undefined`,
+ * reads each key once through {@link readValue}, and refuses non-record inputs.
+ *
+ * @param source - A plain record carrying optional properties or `undefined`
+ * @returns A frozen plain record owning only non-`undefined` properties
+ *
+ * @example
+ * ```ts
+ * pickDefined({ a: 1, b: undefined }) // { a: 1 }
+ * ```
+ */
+export function pickDefined<T extends object>(source: T | undefined): DefinedPick<T> {
+	if (source === undefined) {
+		const empty: DefinedPick<T> = INTRINSICS.create(INTRINSICS.base)
+		INTRINSICS.freeze(empty)
+		return empty
+	}
+	const input: unknown = source
+	if (!isObject(input)) {
+		throw new ContractError('pickDefined: source must be a plain record', {
+			code: 'structure',
+			context: { received: preview(input) },
+		})
+	}
+	const result = readValue(
+		() => {
+			if (!matchesRecordBrand(input)) return undefined
+			const keys = INTRINSICS.keys(input)
+			const observed = INTRINSICS.from(
+				iterateIndices(() => keys.length),
+				(index): readonly [string, unknown] | undefined => {
+					const key = keys[index]
+					if (key === undefined) return undefined
+					const value = INTRINSICS.reflect.read(input, key)
+					return value === undefined ? undefined : [key, value]
+				},
+			)
+			const pairs = INTRINSICS.reflect.apply(INTRINSICS.select, readIndexView(observed), [
+				(entry: unknown) => entry !== undefined,
+			])
+			const descriptors = INTRINSICS.reflect.apply(INTRINSICS.project, readIndexView(pairs), [
+				(pair: readonly [string, unknown]) => [
+					pair[0],
+					{ value: pair[1], enumerable: true, configurable: true, writable: true },
+				],
+			])
+			const snapshot: DefinedPick<T> = INTRINSICS.create(
+				INTRINSICS.base,
+				INTRINSICS.record<PropertyDescriptor>({
+					[Symbol.iterator]: INTRINSICS.reflect.apply(INTRINSICS.bind, INTRINSICS.iterator, [
+						descriptors,
+					]),
+				}),
+			)
+			return snapshot
+		},
+		'pickDefined',
+		{ subject: 'source' },
+	)
+	if (result === undefined) {
+		throw new ContractError('pickDefined: source must be a plain record', {
+			code: 'structure',
+			context: { received: preview(input) },
+		})
+	}
+	INTRINSICS.freeze(result)
+	return result
 }
