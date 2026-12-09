@@ -46,7 +46,6 @@ import {
 	attempt,
 	contain,
 	isFailure,
-	isSuccess,
 	preview,
 	readArrayEntries,
 	readOptions,
@@ -57,7 +56,7 @@ import {
 	refuseOptionKeys,
 } from './helpers.js'
 import { isJSONValue, isLiteralValue, isObject, isRegExp } from './validators.js'
-import { ContractError, isContractError } from './errors.js'
+import { ContractError } from './errors.js'
 
 /**
  * Returns the shared closed audit-fault shape, building it on the first call.
@@ -670,7 +669,7 @@ export function optionalShape<S extends ContractShape>(
 			inner,
 			...(owned === undefined ? {} : { default: owned.value }),
 		}
-		return ShapePass.seal(shape, { category: 'object', properties: { value: shape } })
+		return ShapePass.seal(shape)
 	}, 'optionalShape')
 }
 
@@ -1030,43 +1029,5 @@ export function rawShape(schema: JSONSchema): RawShape {
  * ```
  */
 export function schemaToShape(schema: JSONSchema, options?: SchemaToShapeOptions): ContractShape {
-	return contain(() => {
-		const safe = readOptions(options, ['strict'], 'schemaToShape', 'schema')
-		refuseOptionKeys(options, ['strict'], 'schemaToShape', 'schema')
-		const named = options !== undefined && INTRINSICS.own(options, 'strict')
-		const strict = named ? safe?.strict : undefined
-		if (strict !== undefined && typeof strict !== 'boolean') {
-			throw new ContractError('schemaToShape: strict must be a boolean', {
-				code: 'structure',
-				context: { path: ['strict'], shape: 'schema', received: preview(strict) },
-			})
-		}
-		// The whole walk runs inside this door's own read boundary, so an untrusted
-		// keyword, enumeration, or recursion anywhere below it is published under
-		// this door's name rather than under the name of an engine method no
-		// consumer can call. The engine captures its own collection constructors
-		// while ITS module evaluates — a module function cannot — so a caller who
-		// replaces `globalThis.WeakSet` or `globalThis.WeakMap` can no longer make
-		// construction throw a raw value out of a door documented to refuse with a
-		// `ContractError`.
-		const shaper = new SchemaShaper(schema, strict === true)
-		if (strict !== true) {
-			return readValue(() => shaper.shape(), 'schemaToShape', {
-				subject: 'schema',
-				context: { shape: 'schema' },
-			})
-		}
-		// A strict refusal names the keyword it refuses, so it passes through the
-		// boundary that would otherwise restate it as an unreadable schema.
-		const outcome = attempt(() => shaper.shape())
-		if (isSuccess(outcome)) return outcome.value
-		if (isContractError(outcome.error)) throw outcome.error
-		return readValue(
-			() => {
-				throw outcome.error
-			},
-			'schemaToShape',
-			{ subject: 'schema', context: { shape: 'schema' } },
-		)
-	}, 'schemaToShape')
+	return contain(() => new SchemaShaper(schema, options).shape(), 'schemaToShape')
 }

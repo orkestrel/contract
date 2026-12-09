@@ -11,8 +11,8 @@ import {
 	numberShape,
 	rawShape,
 	recordShape,
+	ValueCloner,
 } from '@src/core'
-import { ValueCloner } from '../../../src/core/ValueCloner.js'
 import {
 	CHAIN_BENCH_FAULTED,
 	CHAIN_BENCH_SHAPE,
@@ -228,9 +228,12 @@ it.for(OWN_BENCH_CASES)(
 	'copies and admits a $kind bag',
 	async ({ kind, shape, bag, plan }, { bench, annotate }) => {
 		const contract = createContract(shape)
-		expect(admitValue(contract, new ValueCloner(bag, plan).clone()).success).toBe(true)
+		expect(
+			admitValue(contract, new ValueCloner(bag, plan === undefined ? undefined : { plan }).clone())
+				.success,
+		).toBe(true)
 		const result = await bench(`copies and admits a ${kind} bag`, {}, () => {
-			new ValueCloner(bag, plan).clone()
+			new ValueCloner(bag, plan === undefined ? undefined : { plan }).clone()
 			admitValue(contract, bag)
 		}).run({ time: 1000 })
 		expect(result.state).toBe('completed')

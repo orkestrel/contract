@@ -1,18 +1,39 @@
-import type { JSONSchema, SampleMemo } from './types.js'
-import { INFER_ENUM_LIMIT, INTRINSICS } from './constants.js'
+import type {
+	JSONSchema,
+	SampleInfererInterface,
+	SampleMemo,
+	ValueToSchemaOptions,
+} from './types.js'
+import {
+	INFER_BREADTH_LIMIT,
+	INFER_DEPTH_LIMIT,
+	INFER_ENUM_LIMIT,
+	INTRINSICS,
+} from './constants.js'
+import { ContractError, isContractError } from './errors.js'
 import {
 	readIndexView,
 	iterateIndices,
 	attempt,
 	buildSampleMemo,
+	contain,
 	enumerableKeys,
 	isFailure,
+	isSuccess,
 	limitEntries,
 	matchesEnumerableKeys,
+	matchesRecordBrand,
+	pinMembers,
+	preview,
+	readArrayEntries,
 	readSampleMemo,
+	readValue,
+	refuseOptionKeys,
+	sanitizeBudget,
+	sanitizeDepth,
 	sortValues,
 } from './helpers.js'
-import { isRecord } from './validators.js'
+import { isBoolean, isObject, isRecord } from './validators.js'
 import { inferPrimitiveEnum, samplesToFormat, unifySchemas } from './inferers.js'
 import { ValueInferer } from './ValueInferer.js'
 
@@ -20,23 +41,36 @@ import { ValueInferer } from './ValueInferer.js'
  * Owns the state of one multi-sample inference walk.
  *
  * @remarks
- * The engine behind `samplesToSchema`, which is the only door that constructs
- * it. The walk's {@link SampleMemo} is a `#` field rather than a parameter, so
- * no caller can pre-populate it and serve one walk another walk's answer.
- * Construction observes nothing; `infer` runs the whole walk.
+ * The engine behind the {@link samplesToSchema} function. The walk's {@link SampleMemo} table
+ * is a private field rather than a parameter, so no caller can pre-populate it and serve one walk
+ * another walk's answer. Construction validates and sanitizes the options argument and captures
+ * a dense snapshot of the top-level sample array; the {@link infer} method runs the contained walk.
  *
- * Every sample list the walk carries is owned: the door reads and dense-checks
- * the caller's array before construction, and every list below the root is
- * collected by this class. Every budget arrives already sanitized. Unlike the
- * single-value walk, the record path carries no ancestor set — a value shared by
- * reference across sample rows is legitimate data rather than a cycle back to an
- * ancestor — so termination rests on the decrementing depth budget and the
- * shared memo.
+ * Unlike the single-value walk, the record path carries no ancestor set — a value shared by
+ * reference across sample rows is legitimate data rather than a cycle back to an ancestor — so
+ * termination rests on the decrementing depth budget and the shared memo.
  *
- * The class is not published and no instance escapes its door, so its prototype
- * carries nothing a caller can reach and it needs no member pinning.
+ * @example
+ * ```ts
+ * new SampleInferer([{ id: 1 }, { id: 2, name: 'Ada' }]).infer()
+ * // { type: 'object', properties: { id: { type: 'integer' }, name: { type: 'string' } },
+ * //   required: ['id'], additionalProperties: false }
+ * ```
  */
-export class SampleInferer {
+export class SampleInferer implements SampleInfererInterface {
+	static readonly #map = Map
+	static readonly #mapGet = Map.prototype.get
+	static readonly #mapSet = Map.prototype.set
+	static readonly #keys = INTRINSICS.freeze(['limits', 'closed', 'format', 'enum'] as const)
+	static readonly #limitKeys = INTRINSICS.freeze(['depth', 'properties'] as const)
+	static readonly #defaults = INTRINSICS.freeze({
+		depth: INFER_DEPTH_LIMIT,
+		breadth: INFER_BREADTH_LIMIT,
+		closed: true,
+		format: false,
+		enumerated: false,
+	})
+
 	readonly #samples: readonly unknown[]
 	readonly #depth: number
 	readonly #breadth: number
@@ -44,45 +78,208 @@ export class SampleInferer {
 	readonly #format: boolean
 	readonly #enumerated: boolean
 	readonly #memo: SampleMemo
+	readonly #childOptions: Map<number, ValueToSchemaOptions>
 
-	constructor(
-		samples: readonly unknown[],
-		depth: number,
-		breadth: number,
-		closed: boolean,
-		format: boolean,
-		enumerated: boolean,
-	) {
-		this.#samples = samples
-		this.#depth = depth
-		this.#breadth = breadth
-		this.#closed = closed
-		this.#format = format
-		this.#enumerated = enumerated
+	/**
+	 * Captures a dense snapshot of the sample array and validates inference options.
+	 *
+	 * @param samples - The dense array of example values to infer a schema from
+	 * @param options - Optional {@link ValueToSchemaOptions} bounds and flags
+	 * @throws {ContractError} Thrown when the `samples` argument is not a dense readable array or the `options` argument is invalid
+	 */
+	constructor(samples: readonly unknown[], options?: ValueToSchemaOptions) {
+		const prepared = contain(() => {
+			const resolved =
+				options === undefined ? SampleInferer.#defaults : SampleInferer.#resolveOptions(options)
+			const read = readValue(
+				() => {
+					const snapshot = readArrayEntries(samples)
+					if (isFailure(snapshot)) throw snapshot.error
+					return snapshot.value
+				},
+				'samplesToSchema',
+				{ subject: 'samples' },
+			)
+			if (!read.dense) {
+				throw new ContractError('samplesToSchema: samples must be a dense array', {
+					code: 'structure',
+				})
+			}
+			return {
+				samples: read.entries,
+				depth: resolved.depth,
+				breadth: resolved.breadth,
+				closed: resolved.closed,
+				format: resolved.format,
+				enumerated: resolved.enumerated,
+			}
+		}, 'samplesToSchema')
+		this.#samples = prepared.samples
+		this.#depth = prepared.depth
+		this.#breadth = prepared.breadth
+		this.#closed = prepared.closed
+		this.#format = prepared.format
+		this.#enumerated = prepared.enumerated
 		this.#memo = buildSampleMemo()
+		this.#childOptions = new SampleInferer.#map()
 	}
 
 	/**
 	 * Infers one JSON Schema over the retained sample list.
 	 *
 	 * @returns The inferred schema
-	 * @throws When a sample row cannot be read
+	 * @throws {ContractError} Thrown when a sample row cannot be read
 	 */
 	infer(): JSONSchema {
-		return this.#infer(this.#samples, this.#depth, this.#memo)
+		return contain(
+			() =>
+				readValue(
+					() => {
+						const outcome = attempt(() => this.#infer(this.#samples, this.#depth, this.#memo))
+						if (isSuccess(outcome)) return outcome.value
+						const error = outcome.error
+						if (isContractError(error) && INTRINSICS.own(error, 'cause')) throw error.cause
+						throw error
+					},
+					'samplesToSchema',
+					{ subject: 'samples' },
+				),
+			'samplesToSchema',
+		)
 	}
 
-	// The shared non-record recursion step, entered at the top level and again per
-	// collected property. When every value is itself a plain record, delegates to
-	// the record branch. Otherwise: enum inference runs FIRST when enabled —
-	// `inferPrimitiveEnum` fires only for a low-cardinality, repeated,
-	// single-primitive-kind slot, and its `{ enum: [...] }` result wins outright
-	// (ENUM > FORMAT > bare string). Failing that, each value is classified
-	// independently by a fresh single-value walk with `format` FORCED OFF (the
-	// multi-sample seam: nested formats never compound into an `anyOf`) and
-	// unified with `unifySchemas`; only when that unified result is exactly
-	// `{ type: 'string' }` and the outer format flag is on does `samplesToFormat`
-	// run to (maybe) reattach a unanimous `format`.
+	static #resolveOptions(options: ValueToSchemaOptions): {
+		readonly depth: number
+		readonly breadth: number
+		readonly closed: boolean
+		readonly format: boolean
+		readonly enumerated: boolean
+	} {
+		const input: unknown = options
+		if (!isObject(input)) {
+			throw new ContractError('samplesToSchema: options must be a plain record', {
+				code: 'structure',
+				context: { shape: 'schema' },
+			})
+		}
+		const read = readValue(
+			() => {
+				const limits: unknown = INTRINSICS.reflect.read(input, 'limits')
+				const closed: unknown = INTRINSICS.reflect.read(input, 'closed')
+				const format: unknown = INTRINSICS.reflect.read(input, 'format')
+				const enumerated: unknown = INTRINSICS.reflect.read(input, 'enum')
+				const record = matchesRecordBrand(input)
+				const ownKeys = INTRINSICS.keys(input)
+				return { limits, closed, format, enumerated, record, ownKeys }
+			},
+			'samplesToSchema',
+			{ subject: 'options', context: { shape: 'schema' } },
+		)
+		if (!read.record) {
+			throw new ContractError('samplesToSchema: options must be a plain record', {
+				code: 'structure',
+				context: { shape: 'schema' },
+			})
+		}
+		for (let index = 0; index < read.ownKeys.length; index += 1) {
+			const key = read.ownKeys[index]
+			if (key !== 'limits' && key !== 'closed' && key !== 'format' && key !== 'enum') {
+				refuseOptionKeys(input, SampleInferer.#keys, 'samplesToSchema', 'schema')
+			}
+		}
+		const { limits, closed, format, enumerated } = read
+		if (closed !== undefined && !isBoolean(closed)) {
+			throw new ContractError('samplesToSchema: closed must be a boolean', {
+				code: 'structure',
+				context: { path: ['closed'], shape: 'schema', received: preview(closed) },
+			})
+		}
+		if (format !== undefined && !isBoolean(format)) {
+			throw new ContractError('samplesToSchema: format must be a boolean', {
+				code: 'structure',
+				context: { path: ['format'], shape: 'schema', received: preview(format) },
+			})
+		}
+		if (enumerated !== undefined && !isBoolean(enumerated)) {
+			throw new ContractError('samplesToSchema: enum must be a boolean', {
+				code: 'structure',
+				context: { path: ['enum'], shape: 'schema', received: preview(enumerated) },
+			})
+		}
+		const budgets = SampleInferer.#resolveLimits(limits)
+		return {
+			depth: budgets.depth,
+			breadth: budgets.breadth,
+			closed: closed ?? true,
+			format: format ?? false,
+			enumerated: enumerated ?? false,
+		}
+	}
+
+	static #resolveLimits(limits: unknown): { readonly depth: number; readonly breadth: number } {
+		if (limits === undefined) {
+			return { depth: INFER_DEPTH_LIMIT, breadth: INFER_BREADTH_LIMIT }
+		}
+		if (!isObject(limits)) {
+			throw new ContractError('samplesToSchema: options must be a plain record', {
+				code: 'structure',
+				context: { shape: 'schema' },
+			})
+		}
+		const read = readValue(
+			() => {
+				const rawDepth: unknown = INTRINSICS.reflect.read(limits, 'depth')
+				const rawProperties: unknown = INTRINSICS.reflect.read(limits, 'properties')
+				const record = matchesRecordBrand(limits)
+				const limitKeys = INTRINSICS.keys(limits)
+				return { rawDepth, rawProperties, record, limitKeys }
+			},
+			'samplesToSchema',
+			{ subject: 'options', context: { shape: 'schema' } },
+		)
+		if (!read.record) {
+			throw new ContractError('samplesToSchema: options must be a plain record', {
+				code: 'structure',
+				context: { shape: 'schema' },
+			})
+		}
+		for (let index = 0; index < read.limitKeys.length; index += 1) {
+			const key = read.limitKeys[index]
+			if (key !== 'depth' && key !== 'properties') {
+				refuseOptionKeys(limits, SampleInferer.#limitKeys, 'samplesToSchema', 'schema')
+			}
+		}
+		return {
+			depth: sanitizeDepth(typeof read.rawDepth === 'number' ? read.rawDepth : undefined),
+			breadth: sanitizeBudget(
+				typeof read.rawProperties === 'number' ? read.rawProperties : undefined,
+				INFER_BREADTH_LIMIT,
+			),
+		}
+	}
+
+	#optionsFor(depth: number): ValueToSchemaOptions {
+		const cached: ValueToSchemaOptions | undefined = INTRINSICS.reflect.apply(
+			SampleInferer.#mapGet,
+			this.#childOptions,
+			[depth],
+		)
+		if (cached !== undefined) return cached
+		const built: ValueToSchemaOptions = INTRINSICS.freeze(
+			INTRINSICS.rebase(
+				{
+					limits: INTRINSICS.freeze(INTRINSICS.rebase({ depth, properties: this.#breadth }, null)),
+					closed: this.#closed,
+					format: false,
+					enum: false,
+				},
+				null,
+			),
+		)
+		INTRINSICS.reflect.apply(SampleInferer.#mapSet, this.#childOptions, [depth, built])
+		return built
+	}
+
 	#infer(samples: readonly unknown[], depth: number, memo: SampleMemo): JSONSchema {
 		if (samples.length === 0) return {}
 		const observed = INTRINSICS.from(
@@ -104,10 +301,10 @@ export class SampleInferer {
 			const enumSchema = inferPrimitiveEnum(samples, INFER_ENUM_LIMIT)
 			if (enumSchema) return enumSchema
 		}
+		const childOptions = this.#optionsFor(depth)
 		const schemas = INTRINSICS.from(
 			iterateIndices(() => samples.length),
-			(index) =>
-				new ValueInferer(samples[index], depth, this.#breadth, this.#closed, false).infer(),
+			(index) => new ValueInferer(samples[index], childOptions).infer(),
 		)
 		const unified = unifySchemas(schemas)
 		if (this.#format && unified.type === 'string' && INTRINSICS.keys(unified).length === 1) {
@@ -117,36 +314,12 @@ export class SampleInferer {
 		return unified
 	}
 
-	// The record-specialized branch. `properties` is the union of every sample's
-	// own keys (sorted, capped at `#breadth`); a key is `required` only when
-	// present (and non-`undefined`) in EVERY sample. Each key's schema is inferred
-	// over the collected values for that key through the preceding shared step (one
-	// less depth), so a property that is itself an array or object of varying
-	// shape across rows is unified the same way the top level is, and the same
-	// format and enum gating applies per key.
-	//
-	// `additionalProperties` is forced to `true` regardless of the closed flag when
-	// the key union exceeds `#breadth`, a readable row carries a key as an own
-	// property holding `undefined`, or a row owns a non-enumerable string key or a
-	// symbol key. An untrusted getter or failed KEY walk reaches the
-	// door's boundary instead of dropping a key or widening the whole slot.
-	//
-	// The memo is keyed by the slot's ORDERED row identities, not by a single row.
-	// Keying only the one-row slot left every MULTI-row slot — the shape this walk
-	// exists for — re-inferring a shared child once per path: two rows sharing one
-	// `{ a: child, b: child }` detail cost `2^depth` inferences, the identical
-	// denial of service the one-row memo was added to remove.
 	#walkRecords(
 		samples: ReadonlyArray<Record<string, unknown>>,
 		depth: number,
 		memo: SampleMemo,
 	): JSONSchema {
 		if (!(depth > 0)) return {}
-		// The slot's ROW LIST is the key, followed one row at a time through the
-		// memo's prefix chain, and the recorded schema is keyed by every budget and
-		// flag the emission depends on. A multi-row list is a fresh array on every
-		// call, but its rows are not: following their identities lands on the same
-		// node whichever array carried them.
 		const node: SampleMemo = INTRINSICS.reflect.apply(INTRINSICS.fold, samples, [
 			(current: SampleMemo, row: Record<string, unknown>) => {
 				const next = INTRINSICS.reflect.apply(INTRINSICS.recall, current.rows, [row])
@@ -261,5 +434,9 @@ export class SampleInferer {
 		}
 		INTRINSICS.reflect.apply(INTRINSICS.store, node.schemas, [signature, schema])
 		return schema
+	}
+
+	static {
+		pinMembers(SampleInferer.prototype, 'SampleInferer')
 	}
 }

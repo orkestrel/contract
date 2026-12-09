@@ -1,59 +1,48 @@
-import { polluteArrayConstruction, ObservationCounter } from '../../setup.js'
-// `SampleInferer` is interned: it carries no barrel row, `tests/guides.test.ts` names it
-// in `INTERNAL`, and this suite therefore reaches the class by relative source path.
-// `samplesToSchema` is the only door that constructs it, so the per-walk memo the
-// readings below hit and miss is reachable from here alone.
-import type { JSONSchema } from '@src/core'
-import { INFER_DEPTH_LIMIT, INFER_BREADTH_LIMIT } from '@src/core'
+import type { JSONSchema, ValueToSchemaOptions } from '@src/core'
+import { INFER_BREADTH_LIMIT, INFER_DEPTH_LIMIT, SampleInferer } from '@src/core'
+import {
+	buildSparseArray,
+	captureContractError,
+	createThrowingGetter,
+	inspectPinnedPrototype,
+	polluteArrayConstruction,
+	withReplacedProperty,
+} from '../../setup.js'
 import { describe, expect, it } from 'vitest'
-import { SampleInferer } from '../../../src/core/SampleInferer.js'
 
 describe('SampleInferer — the ordered row-prefix memo', () => {
-	it('keeps HEAD live sample length and sparse element reads', () => {
-		const reads: PropertyKey[] = []
-		const observed = new ObservationCounter()
+	it('refuses a sparse array or sparse proxy with a coded dense-array error', () => {
+		const sparse = buildSparseArray()
+		const error = captureContractError(() => Reflect.construct(SampleInferer, [sparse]))
+		expect(error.code).toBe('structure')
+		expect(error.message).toBe('samplesToSchema: samples must be a dense array')
+
 		const rows = [undefined, { age: 1 }, { age: 2 }]
 		Reflect.deleteProperty(rows, '0')
-		const source = new Proxy(rows, {
+		const proxy = new Proxy(rows, {
 			get(target, key) {
-				reads.push(key)
-				if (key === '1' && observed.value === 0) {
-					observed.increment()
-					target.length = 2
-				}
 				return Reflect.get(target, key)
 			},
 		})
-		const actual = polluteArrayConstruction(() =>
-			new SampleInferer(source, 8, 16, true, false, false).infer(),
-		)
-		// HEAD SampleInferer.ts:87-96 reads the hole and rereads length after each element.
-		expect(reads.slice(0, 6)).toEqual(['length', 'length', '0', 'length', '1', 'length'])
-		expect(reads).not.toContain('2')
-		expect(reads).not.toContain('constructor')
-		expect(reads).not.toContain(Symbol.iterator)
-		expect(actual).toEqual({
-			anyOf: [
-				{
-					type: 'object',
-					properties: { age: { type: 'integer' } },
-					required: ['age'],
-					additionalProperties: false,
-				},
-				{},
-			],
-		})
+		const proxyError = captureContractError(() => Reflect.construct(SampleInferer, [proxy]))
+		expect(proxyError.code).toBe('structure')
+		expect(proxyError.message).toBe('samplesToSchema: samples must be a dense array')
+
+		const nonArrayError = captureContractError(() => Reflect.construct(SampleInferer, ['not-list']))
+		expect(nonArrayError.code).toBe('structure')
 	})
 
-	it('keeps HEAD sample columns under polluted array construction', () => {
+	it('keeps sample columns under polluted array construction', () => {
 		const rows = [
 			{ age: 1, tags: ['x'] },
 			{ age: 2, tags: ['y'] },
 		]
 		const actual = polluteArrayConstruction(() =>
-			new SampleInferer(rows, 8, 16, true, false, false).infer(),
+			Reflect.construct(SampleInferer, [
+				rows,
+				{ limits: { depth: 8, properties: 16 }, closed: true, format: false, enum: false },
+			]).infer(),
 		)
-		// HEAD SampleInferer.ts:85 and :138 derive the same row and property populations.
 		expect(actual).toEqual({
 			type: 'object',
 			properties: { age: { type: 'integer' }, tags: { type: 'array', items: { type: 'string' } } },
@@ -68,14 +57,15 @@ describe('SampleInferer — the ordered row-prefix memo', () => {
 			{ first: child, second: child },
 			{ first: child, second: child },
 		]
-		const schema = new SampleInferer(
+		const schema: JSONSchema = Reflect.construct(SampleInferer, [
 			rows,
-			INFER_DEPTH_LIMIT,
-			INFER_BREADTH_LIMIT,
-			true,
-			false,
-			false,
-		).infer()
+			{
+				limits: { depth: INFER_DEPTH_LIMIT, properties: INFER_BREADTH_LIMIT },
+				closed: true,
+				format: false,
+				enum: false,
+			},
+		]).infer()
 
 		const first = schema.properties?.['first']
 		const second = schema.properties?.['second']
@@ -85,8 +75,6 @@ describe('SampleInferer — the ordered row-prefix memo', () => {
 			required: ['count'],
 			additionalProperties: false,
 		})
-		// Both slots follow the same row identities in the same order, so the second
-		// lands on the node the first recorded and is served that exact schema.
 		expect(second).toBe(first)
 	})
 
@@ -97,19 +85,10 @@ describe('SampleInferer — the ordered row-prefix memo', () => {
 			{ first: alpha, second: beta },
 			{ first: beta, second: alpha },
 		]
-		const schema = new SampleInferer(
-			rows,
-			INFER_DEPTH_LIMIT,
-			INFER_BREADTH_LIMIT,
-			true,
-			false,
-			false,
-		).infer()
+		const schema: JSONSchema = Reflect.construct(SampleInferer, [rows]).infer()
 
 		const first = schema.properties?.['first']
 		const second = schema.properties?.['second']
-		// The row list is the key, followed one row at a time, so a reversed list is a
-		// different node and the second slot computes its own answer.
 		expect(second).toEqual(first)
 		expect(second).not.toBe(first)
 	})
@@ -121,20 +100,10 @@ describe('SampleInferer — the ordered row-prefix memo', () => {
 			{ shallow: child, deep: nested },
 			{ shallow: child, deep: nested },
 		]
-		const schema = new SampleInferer(
-			rows,
-			INFER_DEPTH_LIMIT,
-			INFER_BREADTH_LIMIT,
-			true,
-			false,
-			false,
-		).infer()
+		const schema: JSONSchema = Reflect.construct(SampleInferer, [rows]).infer()
 
 		const shallow = schema.properties?.['shallow']
 		const inner = schema.properties?.['deep']?.properties?.['inner']
-		// Both slots reach the node keyed by the row list `[child, child]`, one level
-		// apart. Remaining depth is part of the recorded signature, so the deeper slot
-		// computes its own answer rather than reading the shallower one's.
 		expect(inner).toEqual(shallow)
 		expect(inner).not.toBe(shallow)
 	})
@@ -142,38 +111,113 @@ describe('SampleInferer — the ordered row-prefix memo', () => {
 	it('carries no memo across two walks over one row list', () => {
 		const child: Record<string, unknown> = { count: 1 }
 		const rows: readonly unknown[] = [{ first: child }, { first: child }]
-		const budgets = [INFER_DEPTH_LIMIT, INFER_BREADTH_LIMIT, true, false, false] as const
-		const firstWalk = new SampleInferer(rows, ...budgets).infer()
-		const secondWalk = new SampleInferer(rows, ...budgets).infer()
+		const options: ValueToSchemaOptions = {
+			limits: { depth: INFER_DEPTH_LIMIT, properties: INFER_BREADTH_LIMIT },
+			closed: true,
+			format: false,
+			enum: false,
+		}
+		const firstWalk: JSONSchema = Reflect.construct(SampleInferer, [rows, options]).infer()
+		const secondWalk: JSONSchema = Reflect.construct(SampleInferer, [rows, options]).infer()
 
-		// The memo is built in the constructor, so one walk can never be handed
-		// another walk's answer however identical the rows are.
 		expect(secondWalk).toEqual(firstWalk)
 		expect(secondWalk.properties?.['first']).not.toBe(firstWalk.properties?.['first'])
 	})
 })
 
-describe('SampleInferer — the recorded flags', () => {
+describe('SampleInferer — options, pinning, and containment', () => {
 	it('reports a different opening for each closed flag over one row list', () => {
 		const rows: readonly unknown[] = [{ count: 1 }, { count: 2 }]
-		const closed: JSONSchema = new SampleInferer(
-			rows,
-			INFER_DEPTH_LIMIT,
-			INFER_BREADTH_LIMIT,
-			true,
-			false,
-			false,
-		).infer()
-		const open: JSONSchema = new SampleInferer(
-			rows,
-			INFER_DEPTH_LIMIT,
-			INFER_BREADTH_LIMIT,
-			false,
-			false,
-			false,
-		).infer()
+		const closed: JSONSchema = Reflect.construct(SampleInferer, [rows, { closed: true }]).infer()
+		const open: JSONSchema = Reflect.construct(SampleInferer, [rows, { closed: false }]).infer()
 
 		expect(closed.additionalProperties).toBe(false)
 		expect(open.additionalProperties).toBe(true)
+	})
+
+	it('pins prototype members, sanitizes limits, refuses invalid options, and contains read failures', () => {
+		for (const member of inspectPinnedPrototype(SampleInferer.prototype)) {
+			expect(member.configurable).toBe(false)
+			expect(member.writable).toBe(false)
+			expect(member.replaced).toBe(false)
+		}
+
+		// Legacy positional option refused
+		expect(captureContractError(() => Reflect.construct(SampleInferer, [[{ a: 1 }], 8])).code).toBe(
+			'structure',
+		)
+		// Bad boolean flags refused
+		for (const bad of [{ closed: 'yes' }, { format: 1 }, { enum: 'no' }]) {
+			expect(
+				captureContractError(() => Reflect.construct(SampleInferer, [[{ a: 1 }], bad])).code,
+			).toBe('structure')
+		}
+		// Unknown own enumerable key refused with refuseOptionKeys format
+		const unknown = captureContractError(() =>
+			Reflect.construct(SampleInferer, [[{ a: 1 }], { bogus: true }]),
+		)
+		expect(unknown.code).toBe('structure')
+		expect(unknown.message).toBe(
+			'samplesToSchema: unknown option "bogus"; the options are limits, closed, format, enum',
+		)
+		expect(unknown.context).toEqual({ path: ['bogus'], shape: 'schema' })
+
+		// Self-sanitizing limits
+		expect(
+			Reflect.construct(SampleInferer, [
+				[{ a: 1 }, { a: 2 }],
+				{ limits: { depth: 1e9, properties: -1 } },
+			]).infer(),
+		).toEqual({
+			type: 'object',
+			properties: { a: { type: 'integer' } },
+			required: ['a'],
+			additionalProperties: false,
+		})
+
+		// Contained infer() wraps throwing getter once (no double-wrapped cause)
+		const failing = Reflect.construct(SampleInferer, [[createThrowingGetter()]])
+		const readError = captureContractError(() => failing.infer())
+		expect(readError.code).toBe('structure')
+		expect(readError.message).toBe('samplesToSchema: samples could not be read')
+		expect(readError.cause).toBeInstanceOf(Error)
+		expect(Object.hasOwn(Object(readError.cause), 'cause')).toBe(false)
+	})
+
+	it('ignores Map.prototype replacement while caching per-depth child options', () => {
+		const rows = [
+			{ id: 1, tags: ['a'] },
+			{ id: 2, tags: ['b'] },
+		]
+		const schema = withReplacedProperty(
+			Map.prototype,
+			'get',
+			{
+				value: () => {
+					throw new Error('replaced Map.prototype.get')
+				},
+				configurable: true,
+				writable: true,
+			},
+			() =>
+				withReplacedProperty(
+					Map.prototype,
+					'set',
+					{
+						value: () => {
+							throw new Error('replaced Map.prototype.set')
+						},
+						configurable: true,
+						writable: true,
+					},
+					() => Reflect.construct(SampleInferer, [rows]).infer(),
+				),
+		)
+		expect(schema).toEqual({
+			type: 'object',
+			properties: { id: { type: 'integer' }, tags: { type: 'array', items: { type: 'string' } } },
+			required: ['id', 'tags'],
+			additionalProperties: false,
+		})
 	})
 })

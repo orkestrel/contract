@@ -1,7 +1,12 @@
-import { createContract } from '@src/core'
+import { createContract, EvaluationScope } from '@src/core'
 import { createRecorder } from '@orkestrel/test'
-import { EvaluationScope } from '../../../src/core/EvaluationScope.js'
-import { buildCleanPlan, buildCountedStore, STORE_DECLARATION } from '../../setup.js'
+import {
+	buildCleanPlan,
+	buildCountedStore,
+	captureContractError,
+	inspectPinnedPrototype,
+	STORE_DECLARATION,
+} from '../../setup.js'
 import { describe, expect, it } from 'vitest'
 
 describe('EvaluationScope', () => {
@@ -54,4 +59,56 @@ describe('EvaluationScope', () => {
 			expect(reads.calls).toEqual([['get'], ['set'], ['delete'], ['get'], ['set'], ['delete']])
 		},
 	)
+
+	it('pins prototype members, freezes constructor statics, and blocks Symbol.hasInstance redefinition', () => {
+		for (const member of inspectPinnedPrototype(EvaluationScope.prototype)) {
+			expect(member.configurable).toBe(false)
+			expect(member.writable).toBe(false)
+			expect(member.replaced).toBe(false)
+		}
+		expect(Object.isFrozen(EvaluationScope)).toBe(true)
+		expect(() =>
+			Object.defineProperty(EvaluationScope, Symbol.hasInstance, {
+				value: () => true,
+				configurable: true,
+			}),
+		).toThrow(TypeError)
+		expect(() => Object.defineProperty(EvaluationScope, 'run', { value: () => undefined })).toThrow(
+			TypeError,
+		)
+		const evalDesc = Object.getOwnPropertyDescriptor(EvaluationScope.prototype, 'evaluate')
+		expect(evalDesc?.configurable).toBe(false)
+		expect(evalDesc?.writable).toBe(false)
+	})
+
+	it('refuses a non-function plan on run and evaluate and memoizes direct evaluate calls', () => {
+		const runError = captureContractError(() =>
+			Reflect.apply(EvaluationScope.run, EvaluationScope, [null, {}]),
+		)
+		expect(runError.code).toBe('structure')
+		expect(runError.context?.path).toEqual(['plan'])
+
+		const scope = new EvaluationScope()
+		const evalError = captureContractError(() =>
+			Reflect.apply(Reflect.get(scope, 'evaluate'), scope, [null, {}]),
+		)
+		expect(evalError.code).toBe('structure')
+		expect(evalError.context?.path).toEqual(['plan'])
+
+		const asked = createRecorder<readonly [unknown]>()
+		const plan = buildCleanPlan(asked.handler)
+		const target = {}
+		expect(Reflect.apply(Reflect.get(scope, 'evaluate'), scope, [plan, target, [], true])).toEqual(
+			[],
+		)
+		expect(Reflect.apply(Reflect.get(scope, 'evaluate'), scope, [plan, target, [], true])).toEqual(
+			[],
+		)
+		expect(asked.calls).toEqual([[target]])
+
+		expect(
+			Reflect.apply(Reflect.get(scope, 'evaluate'), scope, [plan, 'primitive', [], true]),
+		).toEqual([])
+		expect(asked.calls).toEqual([[target], ['primitive']])
+	})
 })

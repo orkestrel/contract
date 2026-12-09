@@ -1,7 +1,3 @@
-// `SchemaShaper` is interned: it carries no barrel row, `tests/guides.test.ts` names it
-// in `INTERNAL`, and this suite therefore reaches the class by relative source path.
-// `schemaToShape` is the only door that constructs it, and that door stamps its own
-// name onto every refusal, so the walk's raw readings are reachable from here alone.
 import type { ContractShape, JSONSchema } from '@src/core'
 import { SCHEMA_REFUSAL_KEYS } from '../../setup.js'
 import {
@@ -15,7 +11,6 @@ import {
 	INFER_DEPTH_LIMIT,
 	integerShape,
 	isContractError,
-	isError,
 	JSON_SCHEMA_TYPES,
 	literalShape,
 	nullableShape,
@@ -23,6 +18,7 @@ import {
 	numberShape,
 	objectShape,
 	optionalShape,
+	SchemaShaper,
 	schemaToShape,
 	stringShape,
 	unionShape,
@@ -36,6 +32,7 @@ import {
 	buildWideSchema,
 	findAgreementViolations,
 	FOREIGN_SCHEMA_ROWS,
+	inspectPinnedPrototype,
 	LENIENT_DEFAULT_DROPS,
 	polluteArrayConstruction,
 	pollutePrototype,
@@ -43,7 +40,6 @@ import {
 	STRICT_SCHEMA_ANNOTATIONS,
 	STRICT_SCHEMA_REFUSALS,
 } from '../../setup.js'
-import { SchemaShaper } from '../../../src/core/SchemaShaper.js'
 
 describe('SchemaShaper — type arrays', () => {
 	it('names a bounded keyword path in the refusal message', () => {
@@ -301,29 +297,61 @@ describe('SchemaShaper — a cyclic schema', () => {
 	})
 })
 
-describe('SchemaShaper — an unreadable keyword', () => {
-	it('lets the read failure escape the walk carrying no door name of its own', () => {
-		const hostile: JSONSchema = { type: 'object' }
-		Object.defineProperty(hostile, 'properties', {
+describe('SchemaShaper — containment, pinning, and options', () => {
+	it('contains an unreadable keyword failure in a coded ContractError carrying the cause', () => {
+		const unreadable: JSONSchema = { type: 'object' }
+		const sentinel = new Error('keyword read refused')
+		Object.defineProperty(unreadable, 'properties', {
 			get(): never {
-				throw new Error('keyword read refused')
+				throw sentinel
 			},
 			enumerable: true,
 			configurable: true,
 		})
 
-		const outcome = attempt(() => new SchemaShaper(hostile).shape())
+		const outcome = attempt(() => new SchemaShaper(unreadable).shape())
 
 		expect(outcome.success).toBe(false)
-		if (outcome.success) throw new Error('expected the hostile keyword to refuse')
-		expect(isError(outcome.error)).toBe(true)
-		if (!isError(outcome.error)) throw new Error('expected an Error')
-		expect(outcome.error.message).toBe('keyword read refused')
-		// The walk publishes no name of its own; the door is what names the refusal.
-		expect(isContractError(outcome.error)).toBe(false)
+		if (outcome.success) throw new Error('expected the unreadable keyword to refuse')
+		expect(isContractError(outcome.error)).toBe(true)
+		if (!isContractError(outcome.error)) throw new Error('expected a ContractError')
+		expect(outcome.error.message.startsWith('schemaToShape:')).toBe(true)
+		expect(outcome.error.cause).toBe(sentinel)
 
-		const published = captureContractError(() => schemaToShape(hostile))
+		const published = captureContractError(() => schemaToShape(unreadable))
 		expect(published.message.startsWith('schemaToShape:')).toBe(true)
+		expect(published.cause).toBe(sentinel)
+	})
+
+	it('pins prototype members and validates options bags strictly', () => {
+		for (const member of inspectPinnedPrototype(SchemaShaper.prototype)) {
+			expect(member.configurable).toBe(false)
+			expect(member.writable).toBe(false)
+			expect(member.replaced).toBe(false)
+		}
+
+		// Legacy positional boolean refused as non-record options
+		const positional = captureContractError(() =>
+			Reflect.construct(SchemaShaper, [{ type: 'string' }, true]),
+		)
+		expect(positional.code).toBe('structure')
+		expect(positional.message).toBe('schemaToShape: options must be a plain record')
+
+		// Non-boolean strict refused
+		const badStrict = captureContractError(() =>
+			Reflect.construct(SchemaShaper, [{ type: 'string' }, { strict: 'yes' }]),
+		)
+		expect(badStrict.code).toBe('structure')
+		expect(badStrict.message).toBe('schemaToShape: strict must be a boolean')
+		expect(badStrict.context?.path).toEqual(['strict'])
+
+		// Unknown own enumerable option refused with refuseOptionKeys format
+		const unknown = captureContractError(() =>
+			Reflect.construct(SchemaShaper, [{ type: 'string' }, { bogus: true }]),
+		)
+		expect(unknown.code).toBe('structure')
+		expect(unknown.message).toBe('schemaToShape: unknown option "bogus"; the options are strict')
+		expect(unknown.context).toEqual({ path: ['bogus'], shape: 'schema' })
 	})
 })
 

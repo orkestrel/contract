@@ -12,6 +12,7 @@ import {
 	isContractError,
 	isString,
 	jsonShape,
+	LazyContract,
 	nullShape,
 	numberShape,
 	objectShape,
@@ -324,17 +325,19 @@ describe('createContract — members compile on first use', () => {
 
 	it('keeps no plan compiled while a flag getter lies', () => {
 		const patterned = objectShape({ text: stringShape({ pattern: /^a/ }) })
-		const contract = createContract(patterned)
+		const contract = new LazyContract(patterned).publish()
+		const sealed = createContract(objectShape({ text: stringShape() }))
 		const during = replaceAccessor(
 			RegExp.prototype,
 			'global',
 			() => true,
-			() => contract.is({ text: 'a' }),
+			() => ({ patterned: contract.is({ text: 'a' }), sealed: sealed.is({ text: 'a' }) }),
 		)
 
-		expect(during).toBe(false)
+		expect(during).toEqual({ patterned: false, sealed: false })
 		expect(contract.is({ text: 'a' })).toBe(true)
 		expect(contract.is({ text: 'a' })).toBe(true)
 		expect(contract.is({ text: 'b' })).toBe(false)
+		expect(sealed.is({ text: 'a' })).toBe(true)
 	})
 })

@@ -1,6 +1,11 @@
-import { KEY_PLAN_LIMIT, isBoolean, isInteger, isString } from '@src/core'
-import { KeyPlanCache } from '../../../src/core/KeyPlanCache.js'
-import { polluteArrayConstruction } from '../../setup.js'
+import { KEY_PLAN_LIMIT, KeyPlanCache, isBoolean, isInteger, isString } from '@src/core'
+import {
+	buildSparseArray,
+	captureContractError,
+	createRevokedProxy,
+	inspectPinnedPrototype,
+	polluteArrayConstruction,
+} from '../../setup.js'
 import { describe, expect, it } from 'vitest'
 
 const GUARDS = Object.freeze({ id: isString, rank: isInteger, active: isBoolean, note: isString })
@@ -68,5 +73,59 @@ describe('KeyPlanCache', () => {
 		})
 		expect(cache.recall(['id', 'rank'])).toBeDefined()
 		expect(cache.recall(['rank', 'id'])).toBeDefined()
+	})
+
+	it('pins prototype members, owns guards, validates keys, and freezes every retained plan step', () => {
+		for (const member of inspectPinnedPrototype(KeyPlanCache.prototype)) {
+			expect(member.configurable).toBe(false)
+			expect(member.writable).toBe(false)
+			expect(member.replaced).toBe(false)
+		}
+
+		expect(captureContractError(() => Reflect.construct(KeyPlanCache, [null])).code).toBe(
+			'structure',
+		)
+		const getterGuards = Object.defineProperty({}, 'id', {
+			get: () => isString,
+			enumerable: true,
+			configurable: true,
+		})
+		expect(captureContractError(() => Reflect.construct(KeyPlanCache, [getterGuards])).code).toBe(
+			'structure',
+		)
+		expect(
+			captureContractError(() => Reflect.construct(KeyPlanCache, [{ id: 'not-a-guard' }])).code,
+		).toBe('structure')
+
+		const mutableGuards: Record<string, typeof isString | undefined> = { id: isString }
+		const cache = new KeyPlanCache(mutableGuards)
+		mutableGuards['id'] = undefined
+		cache.retain(['id'])
+		const plan = cache.recall(['id'])
+		expect(plan).toBeDefined()
+		expect(Object.isFrozen(plan)).toBe(true)
+		expect(Object.isFrozen(plan?.[0])).toBe(true)
+
+		expect(Reflect.apply(cache.recall, cache, ['not-an-array'])).toBeUndefined()
+		Reflect.apply(cache.retain, cache, ['not-an-array'])
+		Reflect.apply(cache.retain, cache, [buildSparseArray()])
+		Reflect.apply(cache.retain, cache, [[123]])
+	})
+
+	it('returns cleanly without throwing on a revoked proxy or throwing array proxy', () => {
+		const cache = new KeyPlanCache(GUARDS)
+		cache.retain(['id'])
+		const revoked = createRevokedProxy()
+		const throwingArray = new Proxy(['id'], {
+			get() {
+				throw new Error('unreadable key list')
+			},
+		})
+
+		expect(Reflect.apply(cache.recall, cache, [revoked])).toBeUndefined()
+		expect(Reflect.apply(cache.recall, cache, [throwingArray])).toBeUndefined()
+		expect(() => Reflect.apply(cache.retain, cache, [revoked])).not.toThrow()
+		expect(() => Reflect.apply(cache.retain, cache, [throwingArray])).not.toThrow()
+		expect(cache.recall(['id'])).toEqual([{ key: 'id', guard: isString }])
 	})
 })

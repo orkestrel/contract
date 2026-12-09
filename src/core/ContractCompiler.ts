@@ -3225,9 +3225,10 @@ export class ContractCompiler<
 			readonly parser: Parser<unknown>
 		},
 	): (value: unknown) => Result<unknown, ContractRefusal> {
+		const options = plan === undefined ? undefined : INTRINSICS.freeze({ plan })
 		return (value: unknown): Result<unknown, ContractRefusal> => {
 			try {
-				const snapshot = new ValueCloner(value, plan).clone()
+				const snapshot = new ValueCloner(value, options).clone()
 				return EvaluationScope.run(
 					(owned: unknown) => ContractCompiler.#judge(judges, owned),
 					snapshot,

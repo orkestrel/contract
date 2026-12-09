@@ -1,5 +1,5 @@
-import type { AuditFaultShape } from './types.js'
-import { FAULT_CONSTRAINTS, FAULT_KINDS } from './constants.js'
+import type { AuditFaultShape, FaultShaperInterface } from './types.js'
+import { FAULT_CONSTRAINTS, FAULT_KINDS, INTRINSICS } from './constants.js'
 import { pinMembers } from './helpers.js'
 import {
 	arrayShape,
@@ -21,7 +21,7 @@ import {
  * FaultShaper.shape === FaultShaper.shape // true
  * ```
  */
-export class FaultShaper {
+export class FaultShaper implements FaultShaperInterface {
 	static #shape: AuditFaultShape | undefined
 
 	/** Returns the shared fault declaration, building it on the first read. */
@@ -31,6 +31,8 @@ export class FaultShaper {
 
 	/**
 	 * Builds a closed fault union whose inferred values satisfy the audit fault contract.
+	 *
+	 * @returns A fresh closed union shape matching every audit fault variant
 	 *
 	 * @example
 	 * ```ts
@@ -76,5 +78,6 @@ export class FaultShaper {
 
 	static {
 		pinMembers(FaultShaper.prototype, 'FaultShaper')
+		INTRINSICS.freeze(FaultShaper)
 	}
 }

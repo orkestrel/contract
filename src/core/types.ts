@@ -2031,3 +2031,180 @@ export type DefinedPick<T extends object> = {
 		undefined
 	>
 }
+
+/**
+ * Memoizes compiled-node evaluations by plan and object identity for one synchronous call.
+ *
+ * @remarks
+ * Primitive values pass directly to the `plan` function without caching; object and function
+ * values memoize per `(plan, value)` pair, caching only empty-array answers when the `clean`
+ * flag is true.
+ */
+export interface EvaluationScopeInterface {
+	/**
+	 * Evaluates a node plan within this scope, memoizing object and function answers by identity.
+	 *
+	 * @param plan - The compiled node evaluator to call on a cache miss
+	 * @param value - The value being evaluated
+	 * @param path - The diagnostic path passed to the `plan` function; defaults to an empty path
+	 * @param clean - If true, memoizes only empty-array answers; if false, memoizes every answer. Default: false
+	 * @param built - If true, signals that this package built the `path` array; if false, signals a caller path. Default: false
+	 * @returns The evaluated or memoized answer
+	 * @throws {ContractError} Thrown when the `plan` parameter is not a function
+	 */
+	evaluate<T>(
+		plan: EvaluationFunction<T>,
+		value: unknown,
+		path?: readonly string[],
+		clean?: boolean,
+		built?: boolean,
+	): T
+}
+
+/**
+ * Builds closed contract shapes describing the audit-fault union.
+ */
+export interface FaultShaperInterface {
+	/**
+	 * Builds a closed fault union whose inferred values satisfy the audit fault contract.
+	 *
+	 * @returns A fresh closed union shape matching every audit fault variant
+	 */
+	build(): AuditFaultShape
+}
+
+/**
+ * Retains and recalls key-order validation plans for one compiled closed-object guard.
+ */
+export interface KeyPlanCacheInterface {
+	/**
+	 * Returns the plan kept for a key order, or `undefined` value when none answers it.
+	 *
+	 * @param keys - The ordered own enumerable keys observed on a candidate record
+	 * @returns The matching frozen key-plan steps, or `undefined` value on a cache miss
+	 */
+	recall(keys: readonly string[]): readonly KeyStep[] | undefined
+	/**
+	 * Keeps the frozen plan for an accepted key order while room remains and every key is declared.
+	 *
+	 * @param keys - The accepted key order to cache
+	 */
+	retain(keys: readonly string[]): void
+}
+
+/**
+ * Publishes a frozen contract bundle whose function members compile together on first use.
+ */
+export interface LazyContractInterface {
+	/**
+	 * Compiles the schema from the owned declaration and publishes the deferred contract bundle.
+	 *
+	 * @returns The frozen contract bundle, in the key order the `ContractCompiler` class uses
+	 * @throws {ContractError} Thrown when the owned declaration cannot emit a valid schema
+	 */
+	publish(): ContractInterface<unknown>
+}
+
+/**
+ * Tracks active recursion depth for one deferred guard thunk.
+ */
+export interface LazyGuardInterface<T> {
+	/**
+	 * Tests one value within the guard's shared recursion allowance.
+	 *
+	 * @param value - The unknown value to test
+	 * @returns True if the deferred guard accepts the value within the `GUARD_DEPTH_LIMIT` cap; false otherwise
+	 */
+	test(value: unknown): value is T
+}
+
+/**
+ * Produces a deterministic mulberry32 sequence of unit-interval numbers in the `[0, 1)` range.
+ */
+export interface RandomSourceInterface {
+	/**
+	 * Advances the generator and returns its next unit-interval value.
+	 *
+	 * @returns A deterministic number in the `[0, 1)` range
+	 */
+	next(): number
+}
+
+/**
+ * Infers one JSON Schema over a retained sample list.
+ */
+export interface SampleInfererInterface {
+	/**
+	 * Infers one JSON Schema over the retained sample list.
+	 *
+	 * @returns The inferred schema
+	 * @throws {ContractError} Thrown when a sample row cannot be read
+	 */
+	infer(): JSONSchema
+}
+
+/**
+ * Converts a retained JSON Schema into a validating contract shape.
+ */
+export interface SchemaShaperInterface {
+	/**
+	 * Converts the retained schema into a validating contract shape.
+	 *
+	 * @returns The built shape, widened wherever a lenient schema is inexpressible
+	 * @throws {ContractError} Thrown when schema traversal fails, or when a strict conversion refuses
+	 */
+	shape(): ContractShape
+}
+
+/**
+ * Runs one contract-shape validation pass and handles reentry invalidation.
+ */
+export interface ShapePassInterface {
+	/**
+	 * Invalidates this pass and throws the same refusal on every reentry.
+	 *
+	 * @throws {ContractError} Thrown on every call with the pass's shared cause-free reentry refusal
+	 */
+	interrupt(): never
+	/**
+	 * Validates the captured source and returns its expansion.
+	 *
+	 * @returns The number of expanded nodes in the validated declaration
+	 * @throws {ContractError} Thrown when the declaration is malformed, cyclic, too deep, unreadable, or reentered
+	 */
+	validate(): number
+}
+
+/**
+ * Groups the construction options for the {@link ValueCloner} class.
+ */
+export interface ValueClonerOptions {
+	/** Declares where the snapshot holds values by identity instead of copying them. */
+	readonly plan?: CapturePlan
+}
+
+/**
+ * Settles one frozen snapshot of a value according to an optional capture plan, then replays it.
+ */
+export interface ValueClonerInterface {
+	/**
+	 * Returns the settled snapshot of the retained value.
+	 *
+	 * @returns The snapshot
+	 * @throws {ContractError} Thrown when the snapshot passes the `CLONE_NODE_LIMIT` cap, or a member or the value cannot be read
+	 */
+	clone(): unknown
+}
+
+/**
+ * Infers a JSON Schema fragment for one retained value.
+ */
+export interface ValueInfererInterface {
+	/**
+	 * Infers a JSON Schema fragment for the retained value.
+	 *
+	 * @returns The inferred schema fragment
+	 * @throws {ContractError} Thrown when a traversed container cannot be read
+	 */
+	infer(): JSONSchema
+}

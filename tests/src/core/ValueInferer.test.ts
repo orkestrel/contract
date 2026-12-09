@@ -1,19 +1,23 @@
-import { polluteArrayConstruction, countSchemaNodes } from '../../setup.js'
-// `ValueInferer` is interned: it carries no barrel row, `tests/guides.test.ts` names it
-// in `INTERNAL`, and this suite therefore reaches the class by relative source path.
-// Its doors sanitize every budget through `sanitizeDepth` and `sanitizeBudget` before
-// construction, so an unsanitized budget — the state the class documents itself as
-// assuming away — is reachable from here and nowhere else.
-import { INFER_DEPTH_LIMIT, valueToSchema } from '@src/core'
+import { INFER_DEPTH_LIMIT, ValueInferer, valueToSchema } from '@src/core'
+import {
+	captureContractError,
+	countSchemaNodes,
+	createThrowingGetter,
+	inspectPinnedPrototype,
+	ObservationCounter,
+	polluteArrayConstruction,
+	withReplacedProperty,
+} from '../../setup.js'
 import { describe, expect, it } from 'vitest'
-import { ValueInferer } from '../../../src/core/ValueInferer.js'
 
-describe('ValueInferer — an unsanitized depth budget', () => {
-	it('keeps HEAD inferred arrays and properties under polluted array construction', () => {
+describe('ValueInferer — self-sanitized budgets and options', () => {
+	it('keeps inferred arrays and properties under polluted array construction', () => {
 		const actual = polluteArrayConstruction(() =>
-			new ValueInferer({ age: 1, tags: ['x'] }, 8, 16, true, false).infer(),
+			Reflect.construct(ValueInferer, [
+				{ age: 1, tags: ['x'] },
+				{ limits: { depth: 8, properties: 16 }, closed: true, format: false },
+			]).infer(),
 		)
-		// HEAD ValueInferer.ts:99 derives each array item and own record property.
 		expect(actual).toEqual({
 			type: 'object',
 			properties: { age: { type: 'integer' }, tags: { type: 'array', items: { type: 'string' } } },
@@ -22,93 +26,66 @@ describe('ValueInferer — an unsanitized depth budget', () => {
 		})
 	})
 
-	it('widens a container root for every budget that is not above zero', () => {
-		// `NaN` reaches the same branch as zero because the guard is written
-		// `!(depth > 0)` rather than `depth <= 0`, which `NaN` would pass through.
-		const budgets = [0, -1, -0.5, Number.NaN, Number.NEGATIVE_INFINITY]
-		const readings = budgets.map((depth) => ({
-			budget: String(depth),
-			record: new ValueInferer({ name: 'Ada' }, depth, 8, true, false).infer(),
-			list: new ValueInferer(['Ada'], depth, 8, true, false).infer(),
-		}))
+	it('sanitizes depth limits at zero, negative, fractional, non-finite, and excessive inputs', () => {
+		expect(
+			Reflect.construct(ValueInferer, [{ name: 'Ada' }, { limits: { depth: 0 } }]).infer(),
+		).toEqual({})
+		expect(Reflect.construct(ValueInferer, [['Ada'], { limits: { depth: 0 } }]).infer()).toEqual({})
 
-		expect(readings).toEqual(
-			budgets.map((depth) => ({ budget: String(depth), record: {}, list: {} })),
-		)
-	})
+		for (const depth of [-1, -0.5, 0.5, Number.NaN, Number.NEGATIVE_INFINITY]) {
+			expect(
+				Reflect.construct(ValueInferer, [{ name: 'Ada' }, { limits: { depth } }]).infer(),
+			).toEqual({
+				type: 'object',
+				properties: { name: { type: 'string' } },
+				required: ['name'],
+				additionalProperties: false,
+			})
+		}
 
-	it('classifies a leaf root without consulting the budget', () => {
-		expect(new ValueInferer('Ada', Number.NaN, 8, true, false).infer()).toEqual({
-			type: 'string',
-		})
-		expect(new ValueInferer(7, -3, 8, true, false).infer()).toEqual({ type: 'integer' })
-		expect(new ValueInferer(null, Number.NEGATIVE_INFINITY, 8, true, false).infer()).toEqual({
-			type: 'null',
-		})
-	})
-
-	it('descends exactly one level on a fractional budget', () => {
-		const schema = new ValueInferer({ nested: { leaf: 1 } }, 0.5, 8, true, false).infer()
-
-		// One level is emitted for the 0.5 budget; the child is walked at -0.5 and widens.
-		expect(schema).toEqual({
-			type: 'object',
-			properties: { nested: {} },
-			required: ['nested'],
-			additionalProperties: false,
-		})
-	})
-
-	it('descends past the cap the door imposes', () => {
 		const deep = Array.from({ length: INFER_DEPTH_LIMIT * 2 }).reduce<Record<string, unknown>>(
 			(node) => ({ nested: node }),
 			{ leaf: 1 },
 		)
 		const direct = countSchemaNodes(
-			new ValueInferer(deep, INFER_DEPTH_LIMIT + 4, 8, false, false).infer(),
+			Reflect.construct(ValueInferer, [
+				deep,
+				{ limits: { depth: INFER_DEPTH_LIMIT + 10 }, closed: false },
+			]).infer(),
 		)
 		const capped = countSchemaNodes(valueToSchema(deep, { closed: false }))
-
-		expect(capped).toBe(INFER_DEPTH_LIMIT + 1)
-		expect(direct).toBe(INFER_DEPTH_LIMIT + 5)
-	})
-})
-
-describe('ValueInferer — an unsanitized breadth budget', () => {
-	it('samples no key and forces the object open when the budget is negative', () => {
-		const schema = new ValueInferer({ first: 1, second: 2 }, 4, -1, true, false).infer()
-
-		// Every key is truncated away, and a closed schema built from an empty key
-		// list would reject the object it was inferred from.
-		expect(schema).toEqual({ type: 'object', additionalProperties: true })
+		expect(direct).toBe(INFER_DEPTH_LIMIT + 1)
+		expect(direct).toBe(capped)
 	})
 
-	it('samples no element and reports a bare array when the budget is negative', () => {
-		expect(new ValueInferer([1, 2, 3], 4, -1, true, false).infer()).toEqual({ type: 'array' })
+	it('sanitizes breadth limits on zero, negative, fractional, and non-finite inputs', () => {
+		expect(
+			Reflect.construct(ValueInferer, [
+				{ first: 1, second: 2 },
+				{ limits: { properties: 0 } },
+			]).infer(),
+		).toEqual({ type: 'object', additionalProperties: true })
+
+		for (const properties of [-1, 0.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+			expect(
+				Reflect.construct(ValueInferer, [
+					{ first: 1, second: 2 },
+					{ limits: { properties } },
+				]).infer(),
+			).toEqual({
+				type: 'object',
+				properties: { first: { type: 'integer' }, second: { type: 'integer' } },
+				required: ['first', 'second'],
+				additionalProperties: false,
+			})
+		}
 	})
 
-	it('samples one key on a fractional budget below one', () => {
-		const schema = new ValueInferer({ first: 1, second: 2 }, 4, 0.5, true, false).infer()
-
-		// The bound is compared per index, so a budget of 0.5 admits index 0 alone.
-		expect(schema).toEqual({
-			type: 'object',
-			properties: { first: { type: 'integer' } },
-			required: ['first'],
-			additionalProperties: true,
-		})
-	})
-})
-
-describe('ValueInferer — the properties record', () => {
-	it('builds a null-prototype record of own data members in sorted key order', () => {
-		const schema = new ValueInferer(
+	it('builds a null-prototype properties record of own data members in sorted key order', () => {
+		const schema = Reflect.construct(ValueInferer, [
 			JSON.parse('{"b":1,"__proto__":"p","10":true,"2":"x","a":null}'),
-			8,
-			16,
-			true,
-			false,
-		).infer()
+			{ limits: { depth: 8, properties: 16 }, closed: true, format: false },
+		]).infer()
 		const properties = schema.properties ?? {}
 
 		expect(Object.getPrototypeOf(properties)).toBeNull()
@@ -120,5 +97,130 @@ describe('ValueInferer — the properties record', () => {
 			configurable: true,
 		})
 		expect(Object.isExtensible(properties)).toBe(true)
+	})
+
+	it('pins prototype members, refuses invalid options, contains read failures, and guards its cache', () => {
+		for (const member of inspectPinnedPrototype(ValueInferer.prototype)) {
+			expect(member.configurable).toBe(false)
+			expect(member.writable).toBe(false)
+			expect(member.replaced).toBe(false)
+		}
+
+		// Legacy positional option refused
+		expect(captureContractError(() => Reflect.construct(ValueInferer, [{ a: 1 }, 8])).code).toBe(
+			'structure',
+		)
+		// Non-boolean flags refused
+		for (const bad of [{ closed: 'yes' }, { format: 1 }, { enum: 'no' }]) {
+			expect(
+				captureContractError(() => Reflect.construct(ValueInferer, [{ a: 1 }, bad])).code,
+			).toBe('structure')
+		}
+		// Unknown own enumerable key refused with refuseOptionKeys format
+		const unknown = captureContractError(() =>
+			Reflect.construct(ValueInferer, [{ a: 1 }, { bogus: true }]),
+		)
+		expect(unknown.code).toBe('structure')
+		expect(unknown.message).toBe(
+			'valueToSchema: unknown option "bogus"; the options are limits, closed, format, enum',
+		)
+		expect(unknown.context).toEqual({ path: ['bogus'], shape: 'schema' })
+
+		// Mutable options are never cached across mutations
+		const mutableOpts = { closed: true }
+		expect(
+			Reflect.construct(ValueInferer, [{ a: 1 }, mutableOpts]).infer().additionalProperties,
+		).toBe(false)
+		mutableOpts.closed = false
+		expect(
+			Reflect.construct(ValueInferer, [{ a: 1 }, mutableOpts]).infer().additionalProperties,
+		).toBe(true)
+
+		// Frozen accessor option is never cached
+		const counter = new ObservationCounter()
+		const frozenAccessor = Object.freeze(
+			Object.defineProperty({ limits: undefined, format: false, enum: false }, 'closed', {
+				get() {
+					counter.increment()
+					return counter.value % 2 === 1
+				},
+				enumerable: true,
+				configurable: false,
+			}),
+		)
+		expect(
+			Reflect.construct(ValueInferer, [{ a: 1 }, frozenAccessor]).infer().additionalProperties,
+		).toBe(false)
+		expect(
+			Reflect.construct(ValueInferer, [{ a: 1 }, frozenAccessor]).infer().additionalProperties,
+		).toBe(true)
+
+		// Frozen complete data options work even under WeakMap.prototype tampering
+		const frozenOpts = Object.freeze({
+			limits: Object.freeze({ depth: 4, properties: 8 }),
+			closed: false,
+			format: false,
+			enum: false,
+		})
+		const inferred = withReplacedProperty(
+			WeakMap.prototype,
+			'get',
+			{
+				value: () => {
+					throw new Error('replaced WeakMap.prototype.get')
+				},
+				configurable: true,
+				writable: true,
+			},
+			() =>
+				withReplacedProperty(
+					WeakMap.prototype,
+					'set',
+					{
+						value: () => {
+							throw new Error('replaced WeakMap.prototype.set')
+						},
+						configurable: true,
+						writable: true,
+					},
+					() => Reflect.construct(ValueInferer, [{ a: 1 }, frozenOpts]).infer(),
+				),
+		)
+		expect(inferred.additionalProperties).toBe(true)
+
+		// Contained infer() wraps throwing getter in ContractError
+		const readError = captureContractError(() =>
+			Reflect.construct(ValueInferer, [createThrowingGetter()]).infer(),
+		)
+		expect(readError.code).toBe('structure')
+		expect(readError.message).toBe('valueToSchema: value could not be read')
+	})
+
+	it('ignores Map.prototype.get replacement when recalling shared DAG records and arrays', () => {
+		const sharedRecord = { label: 'Ada' }
+		const sharedArray = [1, 2]
+		const expected = new ValueInferer({
+			first: sharedRecord,
+			second: sharedRecord,
+			listA: sharedArray,
+			listB: sharedArray,
+		}).infer()
+		const underTamper = withReplacedProperty(
+			Map.prototype,
+			'get',
+			{
+				value: () => ({ type: 'boolean' }),
+				configurable: true,
+				writable: true,
+			},
+			() =>
+				new ValueInferer({
+					first: sharedRecord,
+					second: sharedRecord,
+					listA: sharedArray,
+					listB: sharedArray,
+				}).infer(),
+		)
+		expect(underTamper).toEqual(expected)
 	})
 })

@@ -5,6 +5,8 @@ import type {
 	LiteralValue,
 	NumberShapeOptions,
 	OptionalShape,
+	SchemaShaperInterface,
+	SchemaToShapeOptions,
 } from './types.js'
 import {
 	COMPILE_NODE_LIMIT,
@@ -17,14 +19,17 @@ import {
 	SCHEMA_ANNOTATIONS,
 	STRICT_SCHEMA_KEYWORDS,
 } from './constants.js'
-import { ContractError } from './errors.js'
+import { ContractError, isContractError } from './errors.js'
 import {
 	readIndexView,
 	admitMember,
 	admitVisited,
+	attempt,
 	collectMembers,
+	contain,
 	deriveLengthBounds,
 	isFailure,
+	isSuccess,
 	limitEntries,
 	iterateIndices,
 	matchesEmptyRange,
@@ -33,10 +38,14 @@ import {
 	matchesVisited,
 	omitVisited,
 	pathOf,
-	renderPath,
-	truncateFaultText,
+	pinMembers,
+	preview,
 	readArrayEntries,
+	readValue,
+	refuseOptionKeys,
+	renderPath,
 	retainDepth,
+	truncateFaultText,
 } from './helpers.js'
 import {
 	isArray,
@@ -75,40 +84,35 @@ import {
  * Owns the state of one schema-inversion walk.
  *
  * @remarks
- * The engine behind `schemaToShape`, which is the only door that constructs it.
- * The walk's cycle set and its `(node, remaining depth)` memo are `#` fields
- * rather than parameters, so no caller can pre-populate either and change what
- * the conversion widens. Construction observes nothing; `shape` runs the whole
- * walk and every refusal it raises is published by that door under the door's
- * own name. A strict walk refuses where a lenient one widens, through the one
- * `#widen` both share, and its per-node `#inspect` refuses every keyword the
- * lenient precedence would read past.
+ * The engine behind the {@link schemaToShape} function. The walk's cycle set and its
+ * `(node, remaining depth)` memos are private fields rather than parameters, so no caller can
+ * pre-populate either and change what the conversion widens. Construction validates the options
+ * argument without observing the schema; the {@link shape} method runs the contained walk.
+ * A strict walk refuses where a lenient one widens, through one shared widening step, and
+ * refuses every keyword the lenient precedence would read past.
  *
- * The recursion is `#` private for the same reason it is bounded: it is the
- * class's defining spine, and its state has no meaning outside one call. The
- * collection constructors are captured while this module evaluates, so a caller
- * who replaces `globalThis.WeakSet` or `globalThis.WeakMap` before the door runs
- * cannot make construction throw a raw value out of a door documented to refuse
- * with a `ContractError`.
+ * The collection constructors are captured while this module evaluates, so replacing
+ * `globalThis.WeakSet` or `globalThis.WeakMap` cannot cause construction to throw a raw value.
  *
- * The class is not published and no instance escapes its door, so its prototype
- * carries nothing a caller can reach and it needs no member pinning.
+ * @example
+ * ```ts
+ * new SchemaShaper({ type: 'string', minLength: 1 }).shape()
+ * // { category: 'string', min: 1 }
+ * ```
  */
-export class SchemaShaper {
-	// Captured while this module evaluates, exactly as the cloners capture theirs:
-	// the constructor runs outside every containment this class has, so reaching
-	// `globalThis` there would leave the door open one call earlier than any
-	// boundary can see.
+export class SchemaShaper implements SchemaShaperInterface {
+	// Captured while this module evaluates so global replacements cannot redirect private tables.
 	static readonly #weakSet = WeakSet
 	static readonly #weakMap = WeakMap
+	static readonly #keys = INTRINSICS.freeze(['strict'] as const)
 	readonly #source: JSONSchema
 	readonly #strict: boolean
 	readonly #visited: WeakSet<object>
 	readonly #memo: WeakMap<object, Map<number, ContractShape>>
-	// A second memo for the nodes reached below a union, because a default that fills
+	// A second memo for the nodes reached under a union, because a default that fills
 	// beside a union must drop inside one, so one node converts to two different shapes.
 	readonly #enclosed: WeakMap<object, Map<number, ContractShape>>
-	// A third for the nodes reached below a strict `oneOf`, where a silent object refuses
+	// A third for the nodes reached under a strict `oneOf`, where a silent object refuses
 	// though it would close anywhere else.
 	readonly #exclusive: WeakMap<object, Map<number, ContractShape>>
 	readonly #path: string[]
@@ -118,7 +122,18 @@ export class SchemaShaper {
 	#built: number
 	#shared: boolean
 
-	constructor(schema: JSONSchema, strict = false) {
+	/**
+	 * Retains one JSON Schema and validates conversion options without observing the schema.
+	 *
+	 * @param schema - The JSON Schema to convert
+	 * @param options - Optional {@link SchemaToShapeOptions} strictness flag
+	 * @throws {ContractError} Thrown when the `options` argument is not a plain record, carries an unknown key, or holds a non-boolean `strict` flag
+	 */
+	constructor(schema: JSONSchema, options?: SchemaToShapeOptions) {
+		const strict =
+			options === undefined
+				? false
+				: contain(() => SchemaShaper.#resolveOptions(options), 'schemaToShape')
 		this.#source = schema
 		this.#strict = strict
 		this.#visited = new SchemaShaper.#weakSet()
@@ -135,9 +150,70 @@ export class SchemaShaper {
 	 * Converts the retained schema into a validating contract shape.
 	 *
 	 * @returns The built shape, widened wherever a lenient schema is inexpressible
-	 * @throws {ContractError} When schema traversal fails, or when a strict conversion refuses
+	 * @throws {ContractError} Thrown when schema traversal fails, or when a strict conversion refuses
 	 */
 	shape(): ContractShape {
+		return contain(() => {
+			if (!this.#strict) {
+				return readValue(() => this.#run(), 'schemaToShape', {
+					subject: 'schema',
+					context: { shape: 'schema' },
+				})
+			}
+			const outcome = attempt(() => this.#run())
+			if (isSuccess(outcome)) return outcome.value
+			if (isContractError(outcome.error)) throw outcome.error
+			return readValue(
+				() => {
+					throw outcome.error
+				},
+				'schemaToShape',
+				{ subject: 'schema', context: { shape: 'schema' } },
+			)
+		}, 'schemaToShape')
+	}
+
+	static #resolveOptions(options: SchemaToShapeOptions): boolean {
+		const input: unknown = options
+		if (!isObject(input)) {
+			throw new ContractError('schemaToShape: options must be a plain record', {
+				code: 'structure',
+				context: { shape: 'schema' },
+			})
+		}
+		const read = readValue(
+			() => {
+				const strict: unknown = INTRINSICS.reflect.read(input, 'strict')
+				const named = INTRINSICS.own(input, 'strict')
+				const record = matchesRecordBrand(input)
+				const ownKeys = INTRINSICS.keys(input)
+				return { strict, named, record, ownKeys }
+			},
+			'schemaToShape',
+			{ subject: 'options', context: { shape: 'schema' } },
+		)
+		if (!read.record) {
+			throw new ContractError('schemaToShape: options must be a plain record', {
+				code: 'structure',
+				context: { shape: 'schema' },
+			})
+		}
+		for (let index = 0; index < read.ownKeys.length; index += 1) {
+			if (read.ownKeys[index] !== 'strict') {
+				refuseOptionKeys(input, SchemaShaper.#keys, 'schemaToShape', 'schema')
+			}
+		}
+		const strict = read.named ? read.strict : undefined
+		if (strict !== undefined && !isBoolean(strict)) {
+			throw new ContractError('schemaToShape: strict must be a boolean', {
+				code: 'structure',
+				context: { path: ['strict'], shape: 'schema', received: preview(strict) },
+			})
+		}
+		return strict === true
+	}
+
+	#run(): ContractShape {
 		if (this.#strict && isRecord(this.#source) && INTRINSICS.own(this.#source, 'default')) {
 			throw this.#refusal('a default needs an optional property to fill', 'default')
 		}
@@ -1222,5 +1298,9 @@ export class SchemaShaper {
 		return !sealed && leaf && new ContractCompiler(shape).guard(value)
 			? optionalShape(shape, { default: value })
 			: optionalShape(shape)
+	}
+
+	static {
+		pinMembers(SchemaShaper.prototype, 'SchemaShaper')
 	}
 }

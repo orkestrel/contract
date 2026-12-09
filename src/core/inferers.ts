@@ -1,6 +1,5 @@
 import type { JSONSchema, SchemaFormat, ValueToSchemaOptions } from './types.js'
-import { FORMAT_MAX_LENGTH, INFER_BREADTH_LIMIT, INTRINSICS } from './constants.js'
-import { ContractError } from './errors.js'
+import { FORMAT_MAX_LENGTH, INTRINSICS } from './constants.js'
 import { isFiniteNumber, isRecord, isString } from './validators.js'
 import {
 	readIndexView,
@@ -12,11 +11,7 @@ import {
 	isFailure,
 	isSuccess,
 	readArrayEntries,
-	readOptions,
 	readValue,
-	refuseOptionKeys,
-	sanitizeBudget,
-	sanitizeDepth,
 	sortValues,
 } from './helpers.js'
 import { SampleInferer } from './SampleInferer.js'
@@ -374,32 +369,7 @@ export function inferPrimitiveEnum(
  * ```
  */
 export function valueToSchema(value: unknown, options?: ValueToSchemaOptions): JSONSchema {
-	return contain(() => {
-		const keys = ['limits', 'closed', 'format', 'enum'] as const
-		const optionsSnapshot = readOptions(options, keys, 'valueToSchema', 'schema')
-		refuseOptionKeys(options, keys, 'valueToSchema', 'schema')
-		// The grouped budgets cross the same contained read the flat keys crossed:
-		// `limits` is a caller-owned record, so an untrusted getter or `ownKeys` trap
-		// on it refuses under this door's name rather than reaching the walk.
-		const limits = readOptions(
-			optionsSnapshot?.limits,
-			['depth', 'properties'],
-			'valueToSchema',
-			'schema',
-		)
-		const depth = sanitizeDepth(limits?.depth)
-		const properties = sanitizeBudget(limits?.properties, INFER_BREADTH_LIMIT)
-		const closed = optionsSnapshot?.closed ?? true
-		const format = optionsSnapshot?.format ?? false
-		// The whole walk runs inside this door's own read boundary, so an untrusted
-		// getter, `length` trap, or key enumeration anywhere below it is published
-		// under this door's name rather than under the name of an engine method no
-		// consumer can call.
-		return readValue(
-			() => new ValueInferer(value, depth, properties, closed, format).infer(),
-			'valueToSchema',
-		)
-	}, 'valueToSchema')
+	return contain(() => new ValueInferer(value, options).infer(), 'valueToSchema')
 }
 
 // === Multi-sample inference
@@ -445,45 +415,5 @@ export function samplesToSchema(
 	samples: readonly unknown[],
 	options?: ValueToSchemaOptions,
 ): JSONSchema {
-	return contain(() => {
-		const keys = ['limits', 'closed', 'format', 'enum'] as const
-		const optionsSnapshot = readOptions(options, keys, 'samplesToSchema', 'schema')
-		refuseOptionKeys(options, keys, 'samplesToSchema', 'schema')
-		const limits = readOptions(
-			optionsSnapshot?.limits,
-			['depth', 'properties'],
-			'samplesToSchema',
-			'schema',
-		)
-		const depth = sanitizeDepth(limits?.depth)
-		const properties = sanitizeBudget(limits?.properties, INFER_BREADTH_LIMIT)
-		const closed = optionsSnapshot?.closed ?? true
-		const format = optionsSnapshot?.format ?? false
-		const enumOn = optionsSnapshot?.enum ?? false
-		const read = readValue(
-			() => {
-				const snapshot = readArrayEntries(samples)
-				if (isFailure(snapshot)) throw snapshot.error
-				return snapshot.value
-			},
-			'samplesToSchema',
-			{ subject: 'samples' },
-		)
-		// A hole is READABLE. Reporting it as `samples could not be read` paired a
-		// true refusal with a false diagnosis and contradicted the guide's own
-		// attribution of that message to "an untrusted getter or failed key walk".
-		if (!read.dense) {
-			throw new ContractError('samplesToSchema: samples must be a dense array', {
-				code: 'structure',
-			})
-		}
-		// The recursion stays inside this door's own read boundary, so a failed read
-		// anywhere below is still published as `samplesToSchema: samples could not
-		// be read` rather than under the name of an internal spine function.
-		return readValue(
-			() => new SampleInferer(read.entries, depth, properties, closed, format, enumOn).infer(),
-			'samplesToSchema',
-			{ subject: 'samples' },
-		)
-	}, 'samplesToSchema')
+	return contain(() => new SampleInferer(samples, options).infer(), 'samplesToSchema')
 }

@@ -18,24 +18,10 @@ const MODULES = Object.freeze({ '@orkestrel/contract': 'src/core', '@src/core': 
 /**
  * Declarations deliberately kept out of the barrel, as `computeSymbolKey` strings.
  *
- * A class that one-class-per-file evicted from its single consumer cannot become a
- * local, so it stays exported without being public. Naming it here is what makes that
- * intentional rather than forgotten — and the assertion that follows it fails when a name
- * here stops being stranded, so the list cannot rot.
+ * Every implementation class in this package is barreled and paired with a behavioral interface,
+ * so this list stays empty.
  */
-const INTERNAL: readonly string[] = Object.freeze([
-	'class EvaluationScope',
-	'class FaultShaper',
-	'class KeyPlanCache',
-	'class LazyContract',
-	'class LazyGuard',
-	'class RandomSource',
-	'class SampleInferer',
-	'class SchemaShaper',
-	'class ShapePass',
-	'class ValueCloner',
-	'class ValueInferer',
-])
+const INTERNAL: readonly string[] = Object.freeze([])
 
 await new GuideCommand({
 	root: new URL('../', import.meta.url),
@@ -50,12 +36,25 @@ await new GuideCommand({
 	const { requireValue } = await import('@orkestrel/test')
 	const barrel = await import('@src/core')
 	const {
+		attempt,
 		ContractCompiler,
 		ContractError,
+		EvaluationScope,
+		FaultShaper,
+		isString,
 		JSONCloner,
+		KeyPlanCache,
+		LazyContract,
+		LazyGuard,
+		RandomSource,
+		SampleInferer,
 		SchemaCloner,
+		SchemaShaper,
 		ShapeCloner,
+		ShapePass,
 		ShapeValidator,
+		ValueCloner,
+		ValueInferer,
 		createContract,
 		dateShape,
 		functionShape,
@@ -132,6 +131,10 @@ await new GuideCommand({
 			expect(report.methods.filter((finding) => finding.spec === entry.spec)).toEqual([])
 		})
 
+		it('keeps behavioral declarations and method tables in parity', () => {
+			expect(report.declarations.filter((finding) => finding.spec === entry.spec)).toEqual([])
+		})
+
 		// The equality gate: a `Summary` cell against its export's description paragraph, a
 		// titled fence against the `@example` of that title. `findDrift` owns the comparison
 		// and names both sides; converge the two sides through the native entry, never by
@@ -173,10 +176,36 @@ await new GuideCommand({
 	const RUNTIME_CLASSES = [
 		{ name: 'ContractCompiler', value: ContractCompiler },
 		{ name: 'ContractError', value: ContractError },
+		{ name: 'EvaluationScope', value: EvaluationScope },
+		{ name: 'FaultShaper', value: FaultShaper },
 		{ name: 'JSONCloner', value: JSONCloner },
+		{ name: 'KeyPlanCache', value: KeyPlanCache },
+		{ name: 'LazyContract', value: LazyContract },
+		{ name: 'LazyGuard', value: LazyGuard },
+		{ name: 'RandomSource', value: RandomSource },
+		{ name: 'SampleInferer', value: SampleInferer },
 		{ name: 'SchemaCloner', value: SchemaCloner },
+		{ name: 'SchemaShaper', value: SchemaShaper },
 		{ name: 'ShapeCloner', value: ShapeCloner },
+		{ name: 'ShapePass', value: ShapePass },
 		{ name: 'ShapeValidator', value: ShapeValidator },
+		{ name: 'ValueCloner', value: ValueCloner },
+		{ name: 'ValueInferer', value: ValueInferer },
+	]
+	const FROZEN_STATIC_CLASSES: ReadonlyArray<{
+		readonly name: string
+		readonly value: Function
+		readonly dataStatics: readonly string[]
+		readonly accessorStatics: readonly string[]
+	}> = [
+		{ name: 'EvaluationScope', value: EvaluationScope, dataStatics: ['run'], accessorStatics: [] },
+		{ name: 'FaultShaper', value: FaultShaper, dataStatics: [], accessorStatics: ['shape'] },
+		{
+			name: 'ShapePass',
+			value: ShapePass,
+			dataStatics: ['seal', 'expansionOf', 'polluted', 'tampered'],
+			accessorStatics: [],
+		},
 	]
 
 	describe('runtime parity', () => {
@@ -215,6 +244,22 @@ await new GuideCommand({
 
 			it('hides no prototype member behind a symbol key', () => {
 				expect(Object.getOwnPropertySymbols(entry.value.prototype)).toEqual([])
+			})
+		})
+
+		describe.for(FROZEN_STATIC_CLASSES)('$name static containment', (entry) => {
+			it('freezes the constructor and locks every public static descriptor', () => {
+				expect(Object.isFrozen(entry.value)).toBe(true)
+				for (const name of entry.dataStatics) {
+					const descriptor = Object.getOwnPropertyDescriptor(entry.value, name)
+					expect(descriptor?.configurable).toBe(false)
+					expect(descriptor?.writable).toBe(false)
+				}
+				for (const name of entry.accessorStatics) {
+					const descriptor = Object.getOwnPropertyDescriptor(entry.value, name)
+					expect(descriptor?.configurable).toBe(false)
+					expect(typeof descriptor?.get).toBe('function')
+				}
 			})
 		})
 
@@ -475,6 +520,66 @@ await new GuideCommand({
 				"// [{ reason: 'missing', path: ['delete'], expected: 'function' }]",
 			)
 			expect(guideText).toContain("store.schema.format // 'interface'")
+		})
+	})
+
+	describe('direct engine method fence', () => {
+		const guideText = requireValue(files[GUIDE_SPEC], `Missing file: ${GUIDE_SPEC}`)
+
+		it('exercises all 11 direct engine classes as the methods fence shows', () => {
+			const scope = new EvaluationScope()
+			expect(scope.evaluate((value) => (typeof value === 'string' ? value.length : 0), 'Ada')).toBe(
+				3,
+			)
+
+			const faultShape = new FaultShaper().build()
+			expect(faultShape.category).toBe('union')
+
+			const keyCache = new KeyPlanCache({ id: isString })
+			keyCache.retain(['id'])
+			expect(keyCache.recall(['id'])?.length).toBe(1)
+
+			const lazyBundle = new LazyContract(objectShape({ id: stringShape() })).publish()
+			expect(lazyBundle.is({ id: 'a' })).toBe(true)
+
+			const deferredGuard = new LazyGuard<string>(() => isString)
+			expect(deferredGuard.test('Ada')).toBe(true)
+
+			const random = new RandomSource(42)
+			expect(random.next()).toBe(new RandomSource(42).next())
+
+			const sampleSchema = new SampleInferer([{ id: 1 }, { id: 2 }]).infer()
+			expect(sampleSchema.type).toBe('object')
+
+			const invertedShape = new SchemaShaper({ type: 'string', minLength: 1 }).shape()
+			expect(invertedShape.category).toBe('string')
+
+			const shapePass = new ShapePass(objectShape({ id: stringShape() }))
+			expect(shapePass.validate()).toBe(2)
+			expect(attempt(() => shapePass.interrupt()).success).toBe(false)
+
+			const clonedValue = new ValueCloner({ id: 1 }).clone()
+			expect(Object.isFrozen(clonedValue)).toBe(true)
+
+			const valueSchema = new ValueInferer({ id: 1 }).infer()
+			expect(valueSchema.type).toBe('object')
+		})
+
+		it('carries the direct engine fence lines the transcription copies', () => {
+			expect(guideText).toContain(
+				"scope.evaluate((value) => (typeof value === 'string' ? value.length : 0), 'Ada') // 3",
+			)
+			expect(guideText).toContain("faultShape.category // 'union'")
+			expect(guideText).toContain("keyCache.recall(['id'])?.length // 1")
+			expect(guideText).toContain("lazyBundle.is({ id: 'a' }) // true")
+			expect(guideText).toContain("deferredGuard.test('Ada') // true")
+			expect(guideText).toContain('random.next() === new RandomSource(42).next() // true')
+			expect(guideText).toContain("sampleSchema.type // 'object'")
+			expect(guideText).toContain("invertedShape.category // 'string'")
+			expect(guideText).toContain('shapePass.validate() // 2')
+			expect(guideText).toContain('attempt(() => shapePass.interrupt()).success // false')
+			expect(guideText).toContain('Object.isFrozen(clonedValue) // true')
+			expect(guideText).toContain("valueSchema.type // 'object'")
 		})
 	})
 

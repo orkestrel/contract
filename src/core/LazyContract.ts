@@ -4,6 +4,7 @@ import type {
 	ContractRefusal,
 	ContractShape,
 	Guard,
+	LazyContractInterface,
 	OwnerFunction,
 	Parser,
 	RandomFunction,
@@ -12,8 +13,9 @@ import type {
 	SeederFunction,
 } from './types.js'
 import { INTRINSICS } from './constants.js'
+import { ownShape } from './cloners.js'
 import { ContractError } from './errors.js'
-import { attempt, contain, failure, isFailure } from './helpers.js'
+import { attempt, contain, failure, isFailure, pinMembers } from './helpers.js'
 import { ContractCompiler } from './ContractCompiler.js'
 import { ShapePass } from './ShapePass.js'
 
@@ -21,51 +23,64 @@ import { ShapePass } from './ShapePass.js'
  * Owns a contract whose function members compile together on the first call to any.
  *
  * @remarks
- * For a declaration made entirely by builders, where preparation and the schema have
- * already asked everything that can refuse. A module that declares its contracts as
- * data then pays for a contract only when something uses it, and each member is a
- * plain function with one identity, so destructuring and spreading compile nothing.
+ * Construction takes ownership of an unsealed declaration through the {@link ownShape} helper
+ * and keeps a sealed declaration directly, so later mutation of the caller's declaration cannot
+ * alter the published schema or deferred artifacts. Each published member is a plain function
+ * with one identity, so destructuring and spreading compile nothing.
  *
  * A compile can still fail for the host's reasons: a first call near the stack limit,
  * or a host whose members were replaced after this contract was created, which it
  * refuses to compile on because the result would outlive the replacement. Neither says
  * anything about a later call, which compiles afresh. Until then a guard answers
- * `false`, a parser `undefined`, and `own` a refusal carrying the failure as its
- * cause, and the diagnostic and seed members publish the failure as their doors do.
+ * false, a parser answers `undefined` value, and the `own` member returns a refusal carrying
+ * the failure as its cause, while the diagnostic and seed members publish the failure as
+ * their doors do.
+ *
+ * @example
+ * ```ts
+ * const contract = new LazyContract(objectShape({ id: stringShape() })).publish()
+ * contract.is({ id: 'a' }) // true
+ * ```
  */
-export class LazyContract {
+export class LazyContract implements LazyContractInterface {
 	readonly #shape: ContractShape
 	#pending: ContractCompiler | undefined
 	#settled: ContractCompiler | undefined
 	#bundle: ContractInterface<unknown> | undefined
 
 	/**
-	 * Retains a declaration and the compiler already prepared from it.
+	 * Retains an owned declaration for deferred contract publication.
 	 *
-	 * @param shape - The sealed declaration
-	 * @param compiler - The compiler that owns its prepared index
+	 * @param shape - The contract declaration to own and publish
+	 * @throws {ContractError} Thrown when an unsealed declaration cannot be owned
 	 */
-	constructor(shape: ContractShape, compiler: ContractCompiler) {
-		this.#shape = shape
-		this.#pending = compiler
+	constructor(shape: ContractShape) {
+		const owned = contain(
+			() => (ShapePass.expansionOf(shape) !== undefined ? shape : ownShape(shape)),
+			'LazyContract',
+		)
+		this.#shape = owned
 	}
 
 	/**
-	 * Compiles the schema, which refuses a bad declaration, and publishes the bundle.
+	 * Compiles the schema from the owned declaration and publishes the deferred contract bundle.
 	 *
-	 * @param schema - The schema the prepared compiler emitted
-	 * @returns The frozen bundle, in the key order the compiler's own bundle uses
+	 * @returns The frozen contract bundle, in the key order the `ContractCompiler` class uses
+	 * @throws {ContractError} Thrown when the owned declaration cannot emit a valid schema
 	 */
-	publish(schema: ContractInterface<unknown>['schema']): ContractInterface<unknown> {
-		return INTRINSICS.freeze({
-			schema,
-			is: this.#is(),
-			parse: this.#parse(),
-			audit: this.#audit(),
-			explain: this.#explain(),
-			generate: this.#generate(),
-			own: this.#own(),
-		})
+	publish(): ContractInterface<unknown> {
+		return contain(() => {
+			const compiler = this.#settled ?? (this.#pending ??= new ContractCompiler(this.#shape))
+			return INTRINSICS.freeze({
+				schema: compiler.schema,
+				is: this.#is(),
+				parse: this.#parse(),
+				audit: this.#audit(),
+				explain: this.#explain(),
+				generate: this.#generate(),
+				own: this.#own(),
+			})
+		}, 'LazyContract.publish')
 	}
 
 	#is(): Guard<unknown> {
@@ -127,5 +142,9 @@ export class LazyContract {
 			this.#settled = compiler
 			return compiler
 		}, door)
+	}
+
+	static {
+		pinMembers(LazyContract.prototype, 'LazyContract')
 	}
 }

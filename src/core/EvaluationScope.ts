@@ -1,9 +1,19 @@
-import type { EvaluationFunction } from './types.js'
+import type { EvaluationFunction, EvaluationScopeInterface } from './types.js'
 import { INTRINSICS } from './constants.js'
-import { isFunction, isObject } from './validators.js'
+import { ContractError } from './errors.js'
+import { pinMembers, preview } from './helpers.js'
+import { isObject } from './validators.js'
 
-/** Owns compiled-node memo entries for one synchronous evaluation. */
-export class EvaluationScope {
+/**
+ * Owns compiled-node memo entries for one synchronous evaluation.
+ *
+ * @example
+ * ```ts
+ * const scope = new EvaluationScope()
+ * scope.evaluate((value) => (typeof value === 'string' ? value.length : 0), 'Ada') // 3
+ * ```
+ */
+export class EvaluationScope implements EvaluationScopeInterface {
 	static readonly #active = new INTRINSICS.set<EvaluationScope>()
 	static readonly #path: readonly string[] = INTRINSICS.freeze([])
 	#answers: WeakMap<object, WeakMap<object, unknown>> | undefined
@@ -12,7 +22,15 @@ export class EvaluationScope {
 	 * Evaluates a node within the active call, disposing a newly opened scope on settlement.
 	 *
 	 * @remarks
-	 * The plan receives `built` as its third argument: true when this package built `path`.
+	 * The plan receives the `built` flag as its third argument: true when this package built the `path` array.
+	 *
+	 * @param plan - The compiled node evaluator to call on a cache miss
+	 * @param value - The value being evaluated
+	 * @param path - The diagnostic path passed to the `plan` function; defaults to an empty path
+	 * @param clean - If true, memoizes only empty-array answers; if false, memoizes every answer. Default: false
+	 * @param built - If true, signals that this package built the `path` array; if false, signals a caller path. Default: false
+	 * @returns The evaluated or memoized answer
+	 * @throws {ContractError} Thrown when the `plan` parameter is not a function
 	 */
 	static run<T>(
 		plan: EvaluationFunction<T>,
@@ -21,9 +39,17 @@ export class EvaluationScope {
 		clean = false,
 		built = false,
 	): T {
-		if (!isObject(value) && !isFunction(value)) return plan(value, path, built)
+		if (typeof plan !== 'function') {
+			throw new ContractError('EvaluationScope: plan must be a function', {
+				code: 'structure',
+				context: { path: ['plan'], received: preview(plan) },
+			})
+		}
+		if ((typeof value !== 'object' || value === null) && typeof value !== 'function') {
+			return plan(value, path, built)
+		}
 		const active = EvaluationScope.#read()
-		if (active instanceof EvaluationScope) {
+		if (typeof active === 'object' && active !== null && #answers in active) {
 			return active.#evaluate(plan, value, path, clean, built)
 		}
 		if (active !== undefined) throw new INTRINSICS.error('Evaluation scope is unavailable')
@@ -36,6 +62,40 @@ export class EvaluationScope {
 		} finally {
 			INTRINSICS.reflect.apply(INTRINSICS.remove, EvaluationScope.#active, [scope])
 		}
+	}
+
+	/**
+	 * Evaluates a node plan within this scope, memoizing object and function answers by identity.
+	 *
+	 * @param plan - The compiled node evaluator to call on a cache miss
+	 * @param value - The value being evaluated
+	 * @param path - The diagnostic path passed to the `plan` function; defaults to an empty path
+	 * @param clean - If true, memoizes only empty-array answers; if false, memoizes every answer. Default: false
+	 * @param built - If true, signals that this package built the `path` array; if false, signals a caller path. Default: false
+	 * @returns The evaluated or memoized answer
+	 * @throws {ContractError} Thrown when the `plan` parameter is not a function
+	 *
+	 * @example
+	 * ```ts
+	 * const scope = new EvaluationScope()
+	 * scope.evaluate((value) => (typeof value === 'string' ? value.length : 0), 'Ada') // 3
+	 * ```
+	 */
+	evaluate<T>(
+		plan: EvaluationFunction<T>,
+		value: unknown,
+		path: readonly string[] = EvaluationScope.#path,
+		clean = false,
+		built = false,
+	): T {
+		if (typeof plan !== 'function') {
+			throw new ContractError('EvaluationScope: plan must be a function', {
+				code: 'structure',
+				context: { path: ['plan'], received: preview(plan) },
+			})
+		}
+		if (!isObject(value) && typeof value !== 'function') return plan(value, path, built)
+		return this.#evaluate(plan, value, path, clean, built)
 	}
 
 	// Reads the registry's sole entry, or `undefined` while it is empty.
@@ -78,5 +138,10 @@ export class EvaluationScope {
 			INTRINSICS.reflect.apply(INTRINSICS.retain, memo, [value, answer])
 		}
 		return answer
+	}
+
+	static {
+		pinMembers(EvaluationScope.prototype, 'EvaluationScope')
+		INTRINSICS.freeze(EvaluationScope)
 	}
 }

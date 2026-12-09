@@ -1,39 +1,58 @@
-import type { CapturePlan, Result } from './types.js'
-import { CLONE_NODE_LIMIT, INTRINSICS } from './constants.js'
+import type { CapturePlan, Result, ValueClonerInterface, ValueClonerOptions } from './types.js'
+import { CLONE_NODE_LIMIT, COMPILE_NODE_LIMIT, INTRINSICS } from './constants.js'
 import { ContractError } from './errors.js'
 import {
+	admitVisited,
 	attempt,
 	buildChildPath,
+	contain,
 	isFailure,
 	isSuccess,
 	iterateIndices,
+	matchesVisited,
+	omitVisited,
+	optionalOption,
 	pathOf,
 	pinMembers,
 	readValue,
+	resolveOptionFields,
 } from './helpers.js'
-import { isRecord } from './validators.js'
+import { isBoolean, isRecord } from './validators.js'
 
 /**
  * Owns the snapshot one owning admission judges in place of the caller's value.
  *
  * @remarks
- * Construction retains the value and its plan without observing either. The first {@link clone}
- * call walks the value once and settles: later calls replay the same snapshot or the same error.
- * A plain record or array is copied, with each own enumerable string member and each present
- * index read one time, an accessor read into data, and each copy frozen; one copy per source and
- * plan keeps sharing and cycles. An own non-enumerable or symbol key keeps its presence and its
- * enumerability: a data member carries its captured value, and an accessor carries `undefined` and
- * never runs. A position the plan holds, any other object, and every function are held by
- * identity and never read.
+ * Construction retains the value and validates an optional {@link ValueClonerOptions} bag
+ * without observing the value. The first {@link clone} call walks the value once and settles:
+ * later calls replay the same snapshot or the same error. A plain record or array is copied,
+ * with each own enumerable string member and each present index read one time, an accessor read
+ * into data, and each copy frozen; one copy per source and plan keeps sharing and cycles. An
+ * own non-enumerable or symbol key keeps its presence and its enumerability: a data member
+ * carries its captured value, and an accessor carries `undefined` value and never runs. A
+ * position the plan holds, any other object, and every function are held by identity and never
+ * read.
  *
  * @example
  * ```ts
  * const source = { name: 'Ada', tags: ['admin'] }
- * const snapshot = new ValueCloner(source, undefined).clone()
+ * const snapshot = new ValueCloner(source).clone()
  * Object.isFrozen(snapshot) // true
  * ```
  */
-export class ValueCloner {
+export class ValueCloner implements ValueClonerInterface {
+	static readonly #weakSet = WeakSet
+	static readonly #weakMap = WeakMap
+	static readonly #weakMapGet = WeakMap.prototype.get
+	static readonly #weakMapSet = WeakMap.prototype.set
+	static readonly #plans = new ValueCloner.#weakMap<object, CapturePlan>()
+	static readonly #optionPlans = new ValueCloner.#weakMap<object, CapturePlan>()
+	static readonly #emptyProps: Readonly<Record<string, CapturePlan | undefined>> =
+		INTRINSICS.freeze(INTRINSICS.create(null))
+	static readonly #optionFields = INTRINSICS.freeze({
+		plan: optionalOption(isRecord, { limit: 'a CapturePlan record' }),
+	})
+
 	readonly #source: unknown
 	readonly #plan: CapturePlan | undefined
 	// One copy per source under each plan, because one source can sit at a held position and at a copied one.
@@ -49,12 +68,23 @@ export class ValueCloner {
 	#settled: Result<unknown> | undefined
 
 	/**
-	 * Retains a value and the plan that says where it is held, without observing either.
+	 * Retains a value and validates an optional capture plan without observing the value.
 	 *
 	 * @param value - The value to snapshot
-	 * @param plan - Where the snapshot holds by identity; `undefined` copies every plain record and array
+	 * @param options - Optional {@link ValueClonerOptions} bag carrying a capture plan
+	 * @throws {ContractError} Thrown when the `options` bag or its capture plan is malformed, cyclic, or exceeds the `COMPILE_NODE_LIMIT` cap
 	 */
-	constructor(value: unknown, plan: CapturePlan | undefined) {
+	constructor(value: unknown, options?: ValueClonerOptions) {
+		const cached: CapturePlan | undefined =
+			typeof options === 'object' && options !== null
+				? INTRINSICS.reflect.apply(ValueCloner.#weakMapGet, ValueCloner.#optionPlans, [options])
+				: undefined
+		const plan =
+			cached !== undefined
+				? cached
+				: options === undefined
+					? undefined
+					: contain(() => ValueCloner.#resolveOptions(options), 'ValueCloner')
 		this.#source = value
 		this.#plan = plan
 		this.#copies = new INTRINSICS.map()
@@ -67,7 +97,7 @@ export class ValueCloner {
 	 * Returns the settled snapshot of the retained value.
 	 *
 	 * @returns The snapshot
-	 * @throws {ContractError} When the snapshot passes {@link CLONE_NODE_LIMIT} nodes, or a member or the value cannot be read
+	 * @throws {ContractError} Thrown when the snapshot passes the `CLONE_NODE_LIMIT` cap, or a member or the value cannot be read
 	 */
 	clone(): unknown {
 		const settled = this.#settled ?? this.#settle()
@@ -75,8 +105,292 @@ export class ValueCloner {
 		throw settled.error
 	}
 
+	static #resolveOptions(options: ValueClonerOptions): CapturePlan | undefined {
+		const input: unknown = options
+		if (!isRecord(input)) {
+			resolveOptionFields(input, ValueCloner.#optionFields, { door: 'ValueCloner' })
+			return undefined
+		}
+		const keys = INTRINSICS.reflect.members(input)
+		for (let index = 0; index < keys.length; index += 1) {
+			if (keys[index] !== 'plan') {
+				resolveOptionFields(input, ValueCloner.#optionFields, { door: 'ValueCloner' })
+				throw new ContractError('ValueCloner: unknown option key', {
+					code: 'structure',
+					context: { path: [] },
+				})
+			}
+		}
+		const descriptor = INTRINSICS.reflect.describe(input, 'plan')
+		if (descriptor === undefined) return undefined
+		if (!INTRINSICS.own(descriptor, 'value')) {
+			throw new ContractError('ValueCloner: plan must be a data property', {
+				code: 'structure',
+				context: { path: ['plan'] },
+			})
+		}
+		const rawPlan: unknown = descriptor.value
+		if (rawPlan === undefined) return undefined
+		const owned = ValueCloner.#ownPlan(rawPlan)
+		if (
+			INTRINSICS.frozen(input) &&
+			keys.length === 1 &&
+			descriptor.writable === false &&
+			descriptor.configurable === false &&
+			typeof rawPlan === 'object' &&
+			rawPlan !== null &&
+			INTRINSICS.reflect.apply(ValueCloner.#weakMapGet, ValueCloner.#plans, [rawPlan]) !== undefined
+		) {
+			INTRINSICS.reflect.apply(ValueCloner.#weakMapSet, ValueCloner.#optionPlans, [input, owned])
+		}
+		return owned
+	}
+
+	static #ownPlan(root: unknown): CapturePlan {
+		if (typeof root === 'object' && root !== null) {
+			const cached: CapturePlan | undefined = INTRINSICS.reflect.apply(
+				ValueCloner.#weakMapGet,
+				ValueCloner.#plans,
+				[root],
+			)
+			if (cached !== undefined) return cached
+		}
+		if (!isRecord(root)) {
+			throw new ContractError('ValueCloner: plan must be a plain record', {
+				code: 'structure',
+				context: { path: ['plan'] },
+			})
+		}
+		const active = new ValueCloner.#weakSet<object>()
+		const owned = new ValueCloner.#weakMap<object, CapturePlan>()
+		const stack: Array<
+			| { readonly op: 'enter'; readonly node: unknown }
+			| {
+					readonly op: 'exit'
+					readonly node: object
+					readonly held: boolean
+					readonly props: Readonly<Record<string, unknown>> | undefined
+					readonly propKeys: readonly string[]
+					readonly items: unknown
+					readonly tail: unknown
+			  }
+		> = [{ op: 'enter', node: root }]
+		const state = { allFrozenData: true, count: 0 }
+
+		while (stack.length > 0) {
+			const top = stack.length - 1
+			const frame = stack[top]
+			stack.length = top
+			if (frame === undefined) continue
+			if (frame.op === 'exit') {
+				omitVisited(active, frame.node)
+				const propsObj: Record<string, CapturePlan | undefined> =
+					frame.props === undefined ? {} : INTRINSICS.create(null)
+				if (frame.props !== undefined) {
+					for (let index = 0; index < frame.propKeys.length; index += 1) {
+						const key = frame.propKeys[index]
+						if (key === undefined) continue
+						const rawChild = frame.props[key]
+						const ownedChild: CapturePlan | undefined =
+							rawChild === undefined || typeof rawChild !== 'object' || rawChild === null
+								? undefined
+								: INTRINSICS.reflect.apply(ValueCloner.#weakMapGet, owned, [rawChild])
+						INTRINSICS.define(propsObj, key, {
+							value: ownedChild,
+							enumerable: true,
+							writable: false,
+							configurable: false,
+						})
+					}
+					INTRINSICS.freeze(propsObj)
+				}
+				const ownedItems: CapturePlan | undefined =
+					frame.items === undefined || typeof frame.items !== 'object' || frame.items === null
+						? undefined
+						: INTRINSICS.reflect.apply(ValueCloner.#weakMapGet, owned, [frame.items])
+				const ownedTail: CapturePlan | undefined =
+					frame.tail === undefined || typeof frame.tail !== 'object' || frame.tail === null
+						? undefined
+						: INTRINSICS.reflect.apply(ValueCloner.#weakMapGet, owned, [frame.tail])
+				const built: CapturePlan = INTRINSICS.freeze({
+					held: frame.held,
+					properties: frame.props === undefined ? ValueCloner.#emptyProps : propsObj,
+					tail: ownedTail,
+					items: ownedItems,
+				})
+				INTRINSICS.reflect.apply(ValueCloner.#weakMapSet, owned, [frame.node, built])
+				continue
+			}
+
+			const node = frame.node
+			if (typeof node === 'object' && node !== null) {
+				const existing: CapturePlan | undefined = INTRINSICS.reflect.apply(
+					ValueCloner.#weakMapGet,
+					owned,
+					[node],
+				)
+				if (existing !== undefined) continue
+			}
+			if (!isRecord(node)) {
+				throw new ContractError('ValueCloner: plan node must be a plain record', {
+					code: 'structure',
+					context: { path: ['plan'] },
+				})
+			}
+			if (matchesVisited(active, node)) {
+				throw new ContractError('ValueCloner: plan may not contain a cycle', {
+					code: 'cycle',
+					context: { path: ['plan'] },
+				})
+			}
+			state.count += 1
+			if (state.count > COMPILE_NODE_LIMIT) {
+				throw new ContractError('ValueCloner: plan exceeds node limit', {
+					code: 'expansion',
+					context: { path: ['plan'], limit: COMPILE_NODE_LIMIT },
+				})
+			}
+			if (!INTRINSICS.frozen(node)) state.allFrozenData = false
+			const keys = INTRINSICS.reflect.members(node)
+			const fields: {
+				held: unknown
+				props: unknown
+				items: unknown
+				tail: unknown
+				hasHeld: boolean
+				hasProps: boolean
+				hasItems: boolean
+				hasTail: boolean
+			} = {
+				held: undefined,
+				props: undefined,
+				items: undefined,
+				tail: undefined,
+				hasHeld: false,
+				hasProps: false,
+				hasItems: false,
+				hasTail: false,
+			}
+			for (let index = 0; index < keys.length; index += 1) {
+				const key = keys[index]
+				if (key !== 'held' && key !== 'properties' && key !== 'items' && key !== 'tail') {
+					throw new ContractError('ValueCloner: unknown plan key', {
+						code: 'structure',
+						context: { path: ['plan'] },
+					})
+				}
+				const descriptor = INTRINSICS.reflect.describe(node, key)
+				if (descriptor === undefined || !INTRINSICS.own(descriptor, 'value')) {
+					throw new ContractError('ValueCloner: plan member must be a data property', {
+						code: 'structure',
+						context: { path: ['plan', key] },
+					})
+				}
+				if (descriptor.writable !== false || descriptor.configurable !== false) {
+					state.allFrozenData = false
+				}
+				if (key === 'held') {
+					fields.held = descriptor.value
+					fields.hasHeld = true
+				} else if (key === 'properties') {
+					fields.props = descriptor.value
+					fields.hasProps = true
+				} else if (key === 'items') {
+					fields.items = descriptor.value
+					fields.hasItems = true
+				} else {
+					fields.tail = descriptor.value
+					fields.hasTail = true
+				}
+			}
+			if (!fields.hasHeld || !fields.hasProps || !fields.hasItems || !fields.hasTail) {
+				state.allFrozenData = false
+			}
+			if (!isBoolean(fields.held)) {
+				throw new ContractError('ValueCloner: plan held must be a boolean', {
+					code: 'structure',
+					context: { path: ['plan', 'held'] },
+				})
+			}
+			if (fields.props === undefined && !fields.held) {
+				throw new ContractError('ValueCloner: plan properties must be a plain record', {
+					code: 'structure',
+					context: { path: ['plan', 'properties'] },
+				})
+			}
+			const propKeys: string[] = []
+			const propsRecord = fields.props === undefined ? undefined : fields.props
+			if (propsRecord !== undefined) {
+				if (!isRecord(propsRecord)) {
+					throw new ContractError('ValueCloner: plan properties must be a plain record', {
+						code: 'structure',
+						context: { path: ['plan', 'properties'] },
+					})
+				}
+				if (!INTRINSICS.frozen(propsRecord)) state.allFrozenData = false
+				const pKeys = INTRINSICS.reflect.members(propsRecord)
+				for (let index = 0; index < pKeys.length; index += 1) {
+					const propKey = pKeys[index]
+					if (typeof propKey !== 'string') {
+						throw new ContractError('ValueCloner: plan properties may not hold symbol keys', {
+							code: 'structure',
+							context: { path: ['plan', 'properties'] },
+						})
+					}
+					const propDesc = INTRINSICS.reflect.describe(propsRecord, propKey)
+					if (propDesc === undefined || !INTRINSICS.own(propDesc, 'value')) {
+						throw new ContractError('ValueCloner: plan property must be a data property', {
+							code: 'structure',
+							context: { path: ['plan', 'properties', propKey] },
+						})
+					}
+					if (propDesc.writable !== false || propDesc.configurable !== false) {
+						state.allFrozenData = false
+					}
+					propKeys[propKeys.length] = propKey
+				}
+			}
+			admitVisited(active, node)
+			stack[stack.length] = {
+				op: 'exit',
+				node,
+				held: fields.held,
+				props: isRecord(propsRecord) ? propsRecord : undefined,
+				propKeys,
+				items: fields.items,
+				tail: fields.tail,
+			}
+			if (fields.tail !== undefined) stack[stack.length] = { op: 'enter', node: fields.tail }
+			if (fields.items !== undefined) stack[stack.length] = { op: 'enter', node: fields.items }
+			if (isRecord(propsRecord)) {
+				for (let index = propKeys.length - 1; index >= 0; index -= 1) {
+					const propKey = propKeys[index]
+					if (propKey === undefined) continue
+					const child = propsRecord[propKey]
+					if (child !== undefined) stack[stack.length] = { op: 'enter', node: child }
+				}
+			}
+		}
+
+		const result: CapturePlan | undefined = INTRINSICS.reflect.apply(
+			ValueCloner.#weakMapGet,
+			owned,
+			[root],
+		)
+		if (result === undefined) {
+			throw new ContractError('ValueCloner: plan could not be settled', {
+				code: 'structure',
+				context: { path: ['plan'] },
+			})
+		}
+		if (state.allFrozenData) {
+			INTRINSICS.reflect.apply(ValueCloner.#weakMapSet, ValueCloner.#plans, [root, result])
+		}
+		return result
+	}
+
 	#settle(): Result<unknown> {
-		const settled = attempt(() => this.#walk())
+		const settled = attempt(() => contain(() => this.#walk(), 'own', { code: 'clone' }))
 		this.#settled = settled
 		return settled
 	}

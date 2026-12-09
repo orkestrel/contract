@@ -1,4 +1,4 @@
-import type { ContractShape, NumberShapeOptions } from './types.js'
+import type { ContractShape, NumberShapeOptions, ShapePassInterface } from './types.js'
 import {
 	CLONE_NODE_LIMIT,
 	COMPILE_DEPTH_LIMIT,
@@ -13,6 +13,7 @@ import {
 	admitVisited,
 	appendEntries,
 	attempt,
+	contain,
 	iterateIndices,
 	collectMembers,
 	holds,
@@ -25,14 +26,22 @@ import {
 	matchesVisited,
 	omitVisited,
 	pathOf,
+	pinMembers,
 	readArrayEntries,
 	readPatternFlags,
 	readPatternSource,
 } from './helpers.js'
 import { isJSONValue, isLiteralValue, isRecord, isRegExp } from './validators.js'
 
-/** Owns the traversal and reentry refusal of one validation call. */
-export class ShapePass {
+/**
+ * Owns the traversal and reentry refusal of one validation call.
+ *
+ * @example
+ * ```ts
+ * new ShapePass(objectShape({ id: stringShape() })).validate() // 2
+ * ```
+ */
+export class ShapePass implements ShapePassInterface {
 	static readonly #weakSet = WeakSet
 	static readonly #weakMap = WeakMap
 	static readonly #arrays = Array.prototype
@@ -82,6 +91,8 @@ export class ShapePass {
 	>()
 	readonly #source: unknown
 	readonly #budget: { left: number } | undefined
+	readonly #remaining: number | undefined
+	#counter: { left: number } | undefined
 	#stack: Array<
 		| {
 				readonly operation: 'enter'
@@ -158,33 +169,54 @@ export class ShapePass {
 
 	#poison: ContractError | undefined
 
+	/**
+	 * Captures a shape source and validates an optional mutable node budget.
+	 *
+	 * @param shape - The declaration candidate to validate
+	 * @param budget - Optional mutable `{ left: number }` node budget
+	 * @throws {ContractError} Thrown when the `budget` argument is malformed or its `left` property is not a writable safe integer
+	 */
 	constructor(shape: unknown, budget?: { left: number }) {
+		const initial =
+			budget === undefined
+				? undefined
+				: contain(() => ShapePass.#readBudgetLeft(budget), 'ShapePass')
 		this.#source = shape
 		this.#budget = budget
+		this.#remaining = initial === undefined ? undefined : INTRINSICS.min(initial, CLONE_NODE_LIMIT)
 	}
 
 	/**
 	 * Validates a node fresh from a builder, freezes it, and records what the walk found.
 	 *
 	 * @remarks
-	 * The node's own fields are always observed, and each child is answered from its
-	 * seal rather than walked. Anything short of a clean answer takes the whole walk
-	 * instead, which is what authors every refusal, so a refusal reads the same and
-	 * fires at the same call as it would with no seals at all. That second look is safe
-	 * because the first read nothing a caller wrote: the node is this package's own
-	 * literal, and a child with no seal stops the survey before it is read.
+	 * The node's own fields are always observed from frozen data descriptors, and each child is
+	 * answered from its seal rather than walked. Anything short of a clean answer takes the whole
+	 * walk instead, which authors every refusal identically. An optional shape is lifted under an
+	 * object slot automatically for validation.
 	 *
-	 * @param shape - The builder's fresh node, which no caller has seen
-	 * @param check - What the whole walk validates, when the node is only legal in a slot
+	 * @param shape - The declaration node to seal and validate
 	 * @returns The frozen node
-	 * @throws {ContractError} When the node is refused
+	 * @throws {ContractError} Thrown when the node is refused
 	 */
-	static seal<S extends ContractShape>(shape: S, check: ContractShape = shape): Readonly<S> {
-		const frozen = INTRINSICS.freeze(shape)
-		if (!new ShapePass(shape).#survey(check === shape ? 0 : 1)) {
-			new ShapePass(check, { left: CLONE_NODE_LIMIT }).validate()
-		}
-		return frozen
+	static seal<S extends ContractShape>(shape: S): Readonly<S> {
+		return contain(() => {
+			const frozen = INTRINSICS.freeze(shape)
+			const descriptor =
+				typeof frozen === 'object' && frozen !== null
+					? INTRINSICS.reflect.describe(frozen, 'category')
+					: undefined
+			const optional =
+				descriptor !== undefined &&
+				INTRINSICS.own(descriptor, 'value') &&
+				descriptor.value === 'optional'
+			if (!new ShapePass(frozen).#survey(optional ? 1 : 0)) {
+				new ShapePass(optional ? { category: 'object', properties: { value: frozen } } : frozen, {
+					left: CLONE_NODE_LIMIT,
+				}).validate()
+			}
+			return frozen
+		}, 'ShapePass.seal')
 	}
 
 	/**
@@ -242,7 +274,11 @@ export class ShapePass {
 		return !holds(() => readPatternFlags(ShapePass.#blank) === '')
 	}
 
-	/** Invalidates this pass and throws the same refusal on every reentry. */
+	/**
+	 * Invalidates this pass and throws the same refusal on every reentry.
+	 *
+	 * @throws {ContractError} Thrown on every call with the pass's shared cause-free reentry refusal
+	 */
 	interrupt(): never {
 		this.#poison ??= new ContractError(
 			'ShapeValidator.validate: shape validation may not be reentered',
@@ -251,7 +287,12 @@ export class ShapePass {
 		throw this.#poison
 	}
 
-	/** Validates the captured source and returns its expansion. */
+	/**
+	 * Validates the captured source and returns its expansion.
+	 *
+	 * @returns The number of expanded nodes in the validated declaration
+	 * @throws {ContractError} Thrown when the declaration is malformed, cyclic, too deep, unreadable, or reentered
+	 */
 	validate(): number {
 		const outcome = attempt(() => this.#execute())
 		if (this.#poison !== undefined) throw this.#poison
@@ -264,40 +305,321 @@ export class ShapePass {
 		})
 	}
 
-	// One observation of the node, and its children answered from their seals. Each
-	// rule the walk asks across an edge is asked here too: optional placement in the
-	// slot, a default below a union or beside an open object's extras, and depth. `lift`
-	// is how far below the walk's root this node sits, which is one under the object an
-	// optional node is validated inside. A false answer says nothing about the node
-	// beyond that the walk has to decide.
+	static #readBudgetLeft(budget: { left: number }): number {
+		if (!isRecord(budget)) {
+			throw new ContractError('ShapePass: budget must be a plain record', {
+				code: 'structure',
+				context: { path: ['budget'] },
+			})
+		}
+		const outcome = attempt(() => INTRINSICS.reflect.describe(budget, 'left'))
+		if (isFailure(outcome)) {
+			throw new ContractError('ShapePass: budget could not be read', {
+				code: 'structure',
+				context: { path: ['budget', 'left'] },
+				cause: outcome.error,
+			})
+		}
+		const descriptor = outcome.value
+		if (
+			descriptor === undefined ||
+			!INTRINSICS.own(descriptor, 'value') ||
+			descriptor.writable !== true ||
+			typeof descriptor.value !== 'number' ||
+			!INTRINSICS.safe(descriptor.value)
+		) {
+			throw new ContractError('ShapePass: budget.left must be a writable safe integer', {
+				code: 'structure',
+				context: { path: ['budget', 'left'], limit: 'safe integer' },
+			})
+		}
+		return descriptor.value
+	}
+
+	static #matchesPrimitive(value: unknown): boolean {
+		return (
+			value === undefined ||
+			value === null ||
+			typeof value === 'string' ||
+			typeof value === 'number' ||
+			typeof value === 'boolean'
+		)
+	}
+
+	static #matchesDeepData(root: unknown): boolean {
+		if (ShapePass.#matchesPrimitive(root)) return true
+		if (typeof root !== 'object' || root === null) return false
+		const active = new ShapePass.#weakSet<object>()
+		const stack: Array<
+			| { readonly op: 'enter'; readonly value: unknown }
+			| { readonly op: 'exit'; readonly value: object }
+		> = [{ op: 'enter', value: root }]
+		const state = { nodes: 0 }
+		while (stack.length > 0) {
+			const top = stack.length - 1
+			const frame = stack[top]
+			stack.length = top
+			if (frame === undefined) continue
+			if (frame.op === 'exit') {
+				omitVisited(active, frame.value)
+				continue
+			}
+			const value = frame.value
+			if (ShapePass.#matchesPrimitive(value)) continue
+			if (typeof value !== 'object' || value === null) return false
+			if (matchesVisited(active, value)) return false
+			state.nodes += 1
+			if (state.nodes > CLONE_NODE_LIMIT) return false
+			if (!INTRINSICS.frozen(value)) return false
+			const members = INTRINSICS.reflect.members(value)
+			if (INTRINSICS.array(value)) {
+				if (INTRINSICS.prototype(value) !== ShapePass.#arrays) return false
+				if (members.length !== value.length + 1) return false
+				admitVisited(active, value)
+				stack[stack.length] = { op: 'exit', value }
+				for (let index = 0; index < members.length; index += 1) {
+					const key = members[index]
+					if (typeof key !== 'string') return false
+					if (key === 'length') continue
+					if (key !== INTRINSICS.text(index)) return false
+					const descriptor = INTRINSICS.reflect.describe(value, key)
+					if (
+						descriptor === undefined ||
+						!INTRINSICS.own(descriptor, 'value') ||
+						descriptor.writable !== false ||
+						descriptor.configurable !== false
+					) {
+						return false
+					}
+					stack[stack.length] = { op: 'enter', value: descriptor.value }
+				}
+				continue
+			}
+			const proto = INTRINSICS.prototype(value)
+			if (proto !== INTRINSICS.base && proto !== null) return false
+			admitVisited(active, value)
+			stack[stack.length] = { op: 'exit', value }
+			for (let index = 0; index < members.length; index += 1) {
+				const key = members[index]
+				if (typeof key !== 'string') return false
+				const descriptor = INTRINSICS.reflect.describe(value, key)
+				if (
+					descriptor === undefined ||
+					!INTRINSICS.own(descriptor, 'value') ||
+					descriptor.writable !== false ||
+					descriptor.configurable !== false
+				) {
+					return false
+				}
+				stack[stack.length] = { op: 'enter', value: descriptor.value }
+			}
+		}
+		return true
+	}
+
+	static #matchesSealedChild(value: unknown): boolean {
+		return (
+			typeof value === 'object' &&
+			value !== null &&
+			INTRINSICS.reflect.apply(INTRINSICS.recall, ShapePass.#seals, [value]) !== undefined
+		)
+	}
+
+	static #matchesSealedMap(container: unknown): boolean {
+		if (typeof container !== 'object' || container === null || INTRINSICS.array(container)) {
+			return false
+		}
+		if (!INTRINSICS.frozen(container)) return false
+		const proto = INTRINSICS.prototype(container)
+		if (proto !== INTRINSICS.base && proto !== null) return false
+		const members = INTRINSICS.reflect.members(container)
+		for (let index = 0; index < members.length; index += 1) {
+			const key = members[index]
+			if (typeof key !== 'string') return false
+			const descriptor = INTRINSICS.reflect.describe(container, key)
+			if (
+				descriptor === undefined ||
+				!INTRINSICS.own(descriptor, 'value') ||
+				descriptor.writable !== false ||
+				descriptor.configurable !== false
+			) {
+				return false
+			}
+			if (!ShapePass.#matchesSealedChild(descriptor.value)) return false
+		}
+		return true
+	}
+
+	static #matchesSealedArray(container: unknown, children: boolean): boolean {
+		if (!INTRINSICS.array(container)) return false
+		if (!INTRINSICS.frozen(container)) return false
+		if (INTRINSICS.prototype(container) !== ShapePass.#arrays) return false
+		const members = INTRINSICS.reflect.members(container)
+		if (members.length !== container.length + 1) return false
+		for (let index = 0; index < members.length; index += 1) {
+			const key = members[index]
+			if (typeof key !== 'string') return false
+			if (key === 'length') continue
+			if (key !== INTRINSICS.text(index)) return false
+			const descriptor = INTRINSICS.reflect.describe(container, key)
+			if (
+				descriptor === undefined ||
+				!INTRINSICS.own(descriptor, 'value') ||
+				descriptor.writable !== false ||
+				descriptor.configurable !== false
+			) {
+				return false
+			}
+			if (children) {
+				if (!ShapePass.#matchesSealedChild(descriptor.value)) return false
+			} else if (!ShapePass.#matchesPrimitive(descriptor.value)) {
+				return false
+			}
+		}
+		return true
+	}
+
+	static #matchCategory(value: unknown): ContractShape['category'] | undefined {
+		switch (value) {
+			case 'string':
+			case 'number':
+			case 'boolean':
+			case 'null':
+			case 'literal':
+			case 'array':
+			case 'object':
+			case 'union':
+			case 'optional':
+			case 'nullable':
+			case 'json':
+			case 'raw':
+			case 'shape':
+			case 'function':
+			case 'undefined':
+			case 'interface':
+				return value
+			default:
+				return undefined
+		}
+	}
+
+	static #matchesSealedData(shape: Record<string, unknown>):
+		| {
+				readonly category: ContractShape['category']
+				readonly mode: unknown
+		  }
+		| undefined {
+		if (!INTRINSICS.frozen(shape)) return undefined
+		const proto = INTRINSICS.prototype(shape)
+		if (proto !== INTRINSICS.base && proto !== null) return undefined
+		const members = INTRINSICS.reflect.members(shape)
+		const catDesc = INTRINSICS.reflect.describe(shape, 'category')
+		if (
+			catDesc === undefined ||
+			!INTRINSICS.own(catDesc, 'value') ||
+			catDesc.writable !== false ||
+			catDesc.configurable !== false
+		) {
+			return undefined
+		}
+		const category = ShapePass.#matchCategory(catDesc.value)
+		if (category === undefined) return undefined
+		const modeDesc = INTRINSICS.reflect.describe(shape, 'mode')
+		const mode =
+			modeDesc !== undefined &&
+			INTRINSICS.own(modeDesc, 'value') &&
+			modeDesc.writable === false &&
+			modeDesc.configurable === false
+				? modeDesc.value
+				: undefined
+		for (let index = 0; index < members.length; index += 1) {
+			const key = members[index]
+			if (typeof key !== 'string') return undefined
+			const descriptor = INTRINSICS.reflect.describe(shape, key)
+			if (
+				descriptor === undefined ||
+				!INTRINSICS.own(descriptor, 'value') ||
+				descriptor.writable !== false ||
+				descriptor.configurable !== false
+			) {
+				return undefined
+			}
+			const value: unknown = descriptor.value
+			if (ShapePass.#matchesPrimitive(value)) continue
+			if (category === 'object' && key === 'properties') {
+				if (!ShapePass.#matchesSealedMap(value)) return undefined
+				continue
+			}
+			if (category === 'interface' && key === 'members') {
+				if (!ShapePass.#matchesSealedMap(value)) return undefined
+				continue
+			}
+			if (category === 'object' && key === 'additionalProperties') {
+				if (!ShapePass.#matchesSealedChild(value)) return undefined
+				continue
+			}
+			if (category === 'union' && key === 'variants') {
+				if (!ShapePass.#matchesSealedArray(value, true)) return undefined
+				continue
+			}
+			if (category === 'literal' && key === 'values') {
+				if (!ShapePass.#matchesSealedArray(value, false)) return undefined
+				continue
+			}
+			if (
+				(category === 'array' && key === 'items') ||
+				((category === 'optional' || category === 'nullable') && key === 'inner')
+			) {
+				if (!ShapePass.#matchesSealedChild(value)) return undefined
+				continue
+			}
+			if (
+				(category === 'raw' && key === 'schema') ||
+				(category === 'optional' && key === 'default')
+			) {
+				if (!ShapePass.#matchesDeepData(value)) return undefined
+				continue
+			}
+			return undefined
+		}
+		return { category, mode }
+	}
+
 	#survey(lift: number): boolean {
 		if (ShapePass.polluted()) return false
 		const shape = this.#source
 		if (!isRecord(shape)) return false
+		const snapshot = ShapePass.#matchesSealedData(shape)
+		if (snapshot === undefined) return false
 		const outcome = attempt(() => this.#observe(shape, 0))
-		if (isFailure(outcome) || !outcome.value || this.#domain !== undefined) return false
-		const seal = {
-			category: shape.category,
-			reach: this.#raw,
-			count: 1,
-			defaulted: this.#defaulted,
-			held: this.#defaulted,
-			implemented: shape.category === 'interface',
+		if (
+			isFailure(outcome) ||
+			!outcome.value ||
+			this.#domain !== undefined ||
+			this.#category !== snapshot.category ||
+			this.#mode !== snapshot.mode
+		) {
+			return false
 		}
-		for (const index of iterateIndices(() => this.#children.length)) {
+		const { category, mode } = snapshot
+		let reach = this.#raw
+		let count = 1
+		let held = this.#defaulted
+		let implemented = category === 'interface'
+		for (let index = 0, length = this.#children.length; index < length; index += 1) {
 			const child = this.#children[index]
 			const known = INTRINSICS.reflect.apply(INTRINSICS.recall, ShapePass.#seals, [child?.shape])
 			if (child === undefined || known === undefined) return false
 			if (known.category === 'optional' && !child.optional) return false
-			if (known.held && (shape.category === 'union' || shape.category === 'interface')) return false
-			if (known.implemented && shape.category === 'union') return false
+			if (known.held && (category === 'union' || category === 'interface')) return false
+			if (known.implemented && category === 'union') return false
 			if (known.defaulted && this.#open) return false
-			seal.reach = INTRINSICS.max(seal.reach, known.reach + 1)
-			seal.count += known.count
-			seal.held ||= known.held
-			seal.implemented ||= known.implemented
+			reach = INTRINSICS.max(reach, known.reach + 1)
+			count += known.count
+			held = held || known.held
+			implemented = implemented || known.implemented
 		}
-		if (seal.reach + lift > COMPILE_DEPTH_LIMIT) return false
+		if (reach + lift > COMPILE_DEPTH_LIMIT) return false
 		const answers: readonly boolean[] = INTRINSICS.reflect.apply(
 			INTRINSICS.project,
 			readIndexView(this.#children),
@@ -308,21 +630,53 @@ export class ShapePass {
 			],
 		)
 		if (this.#defaulted && answers[0] === true) return false
-		const admits = matchesUndefinedNode(shape.category, shape.mode, answers)
-		INTRINSICS.reflect.apply(INTRINSICS.retain, ShapePass.#seals, [shape, { ...seal, admits }])
+		const admits = matchesUndefinedNode(category, mode, answers)
+		INTRINSICS.reflect.apply(INTRINSICS.retain, ShapePass.#seals, [
+			shape,
+			INTRINSICS.freeze({
+				category,
+				reach,
+				count,
+				defaulted: this.#defaulted,
+				held,
+				admits,
+				implemented,
+			}),
+		])
 		return true
 	}
 
 	#execute(): void {
-		this.#stack[this.#stack.length] = {
-			operation: 'enter',
-			shape: this.#source,
-			depth: 0,
-			optional: false,
+		const budget = this.#budget
+		const current = budget === undefined ? undefined : ShapePass.#readBudgetLeft(budget)
+		const starting =
+			current === undefined
+				? undefined
+				: INTRINSICS.min(current, this.#remaining ?? CLONE_NODE_LIMIT, CLONE_NODE_LIMIT)
+		const counter = starting === undefined ? undefined : { left: starting }
+		this.#counter = counter
+		try {
+			this.#stack[this.#stack.length] = {
+				operation: 'enter',
+				shape: this.#source,
+				depth: 0,
+				optional: false,
+			}
+			while (this.#stack.length > 0) this.#visit()
+			this.#measure()
+			this.#finish()
+		} finally {
+			this.#counter = undefined
+			if (
+				budget !== undefined &&
+				current !== undefined &&
+				starting !== undefined &&
+				counter !== undefined
+			) {
+				const spent = starting - counter.left
+				attempt(() => INTRINSICS.reflect.write(budget, 'left', current - spent))
+			}
 		}
-		while (this.#stack.length > 0) this.#visit()
-		this.#measure()
-		this.#finish()
 	}
 
 	#visit(): void {
@@ -526,7 +880,9 @@ export class ShapePass {
 			return this.#refuse('validateShape: description must be a string', 'description')
 		}
 		if (current.category === 'optional' && INTRINSICS.own(current, 'default')) {
-			if (!holds(() => matchesJSONValue(current.default, new ShapePass.#weakSet(), this.#budget))) {
+			if (
+				!holds(() => matchesJSONValue(current.default, new ShapePass.#weakSet(), this.#counter))
+			) {
 				return this.#refuse('validateShape: an optional default must be a JSON value', 'default')
 			}
 			this.#defaulted = true
@@ -1538,7 +1894,7 @@ export class ShapePass {
 	}
 
 	#spend(count: number): void {
-		const budget = this.#budget
+		const budget = this.#counter
 		if (budget === undefined) return
 		budget.left -= count
 		if (budget.left < 0) {
@@ -1975,5 +2331,10 @@ export class ShapePass {
 			})
 		}
 		return false
+	}
+
+	static {
+		pinMembers(ShapePass.prototype, 'ShapePass')
+		INTRINSICS.freeze(ShapePass)
 	}
 }

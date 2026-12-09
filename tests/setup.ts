@@ -4723,7 +4723,7 @@ export async function measureWalks() {
 			pick,
 			list: loaded.arrayShape(pick),
 			text: loaded.stringShape(),
-			pattern: loaded.stringShape({ pattern: /^a/ }),
+			date: loaded.dateShape(),
 			count: loaded.numberShape(),
 			whole: loaded.integerShape(),
 			flag: loaded.booleanShape(),
@@ -7633,3 +7633,130 @@ export const OWN_BENCH_CASES: readonly OwnBenchCase[] = Object.freeze([
 		plan: OWN_BENCH_SESSION_PLAN,
 	},
 ])
+
+/** Inspects every own property on a class prototype and attempts a replacement, restoring on success. */
+export function inspectPinnedPrototype(prototype: object): ReadonlyArray<{
+	readonly key: PropertyKey
+	readonly configurable: boolean
+	readonly writable: boolean | undefined
+	readonly replaced: boolean
+}> {
+	const results: Array<{
+		readonly key: PropertyKey
+		readonly configurable: boolean
+		readonly writable: boolean | undefined
+		readonly replaced: boolean
+	}> = []
+	for (const key of Reflect.ownKeys(prototype)) {
+		const original = Object.getOwnPropertyDescriptor(prototype, key)
+		const replaced = Reflect.defineProperty(prototype, key, { value: () => undefined })
+		if (replaced && original !== undefined) {
+			Reflect.defineProperty(prototype, key, original)
+		}
+		results.push({
+			key,
+			configurable: original?.configurable === true,
+			writable: Object.hasOwn(original ?? {}, 'value') ? original?.writable === true : undefined,
+			replaced,
+		})
+	}
+	return results
+}
+
+/** Replaces one property on a target object for the duration of a callback and restores its original descriptor. */
+export function withReplacedProperty<T>(
+	target: object,
+	key: PropertyKey,
+	replacement: PropertyDescriptor,
+	run: () => T,
+): T {
+	const original = Object.getOwnPropertyDescriptor(target, key)
+	Object.defineProperty(target, key, replacement)
+	try {
+		return run()
+	} finally {
+		if (original !== undefined) {
+			Object.defineProperty(target, key, original)
+		} else {
+			Reflect.deleteProperty(target, key)
+		}
+	}
+}
+
+/** Builds a shape-like object whose `category` getter alternates between two valid categories. */
+export function buildAlternatingCategoryShape(): Record<string, unknown> {
+	const counter = new ObservationCounter()
+	const shape: Record<string, unknown> = {}
+	Object.defineProperty(shape, 'category', {
+		get() {
+			counter.increment()
+			return counter.value % 2 === 1 ? 'string' : 'number'
+		},
+		enumerable: true,
+		configurable: false,
+	})
+	return shape
+}
+
+/** Builds a shape-like object with a fixed `category` and an own getter for one field. */
+export function buildGetterFieldShape(
+	category: string,
+	field: string,
+	value: unknown,
+): Record<string, unknown> {
+	const shape: Record<string, unknown> = { category }
+	Object.defineProperty(shape, field, {
+		get() {
+			return value
+		},
+		enumerable: true,
+		configurable: false,
+	})
+	return shape
+}
+
+/** Builds a cyclic capture-plan record whose `tail` refers back to itself. */
+export function buildCyclicCapturePlan(): Record<string, unknown> {
+	const plan: Record<string, unknown> = {
+		held: false,
+		properties: {},
+		tail: undefined,
+		items: undefined,
+	}
+	plan['tail'] = plan
+	return plan
+}
+
+/** Builds an object whose `Symbol.toPrimitive` throws when coerced. */
+export function buildThrowingToPrimitive(): object {
+	return {
+		[Symbol.toPrimitive]() {
+			throw new Error('coercion attempted')
+		},
+	}
+}
+
+/** Lists all 19 root-sealable builders produced by `src/core/shapers.ts`. */
+export function buildAllSealableBuilders(): ReadonlyArray<readonly [string, ContractShape]> {
+	return [
+		['stringShape', stringShape()],
+		['numberShape', numberShape()],
+		['integerShape', integerShape()],
+		['dateShape', dateShape()],
+		['booleanShape', booleanShape()],
+		['nullShape', nullShape()],
+		['literalShape', literalShape(['a', 1])],
+		['arrayShape', arrayShape(stringShape())],
+		['objectShape', objectShape({ a: stringShape() })],
+		['recordShape', recordShape(numberShape())],
+		['unionShape', unionShape(stringShape(), numberShape())],
+		['oneOfShape', oneOfShape(stringShape(), numberShape())],
+		['nullableShape', nullableShape(stringShape())],
+		['jsonShape', jsonShape()],
+		['shapeShape', shapeShape()],
+		['functionShape', functionShape()],
+		['undefinedShape', undefinedShape()],
+		['interfaceShape', interfaceShape({ get: functionShape() })],
+		['rawShape', rawShape({ type: 'string' })],
+	]
+}

@@ -75,9 +75,8 @@ export function createContract<S extends ContractShape>(shape: S): ContractInter
 export function createContract(shape: ContractShape): ContractInterface<unknown>
 export function createContract(shape: ContractShape): ContractInterface<unknown> {
 	return contain(() => {
-		const compiler = new ContractCompiler(shape)
 		const expansion = ShapePass.expansionOf(shape)
-		if (expansion === undefined || expansion === 1) return compiler.contract
-		return new LazyContract(shape, compiler).publish(compiler.schema)
+		if (expansion === undefined || expansion === 1) return new ContractCompiler(shape).contract
+		return new LazyContract(shape).publish()
 	}, 'createContract')
 }

@@ -1,9 +1,9 @@
 import type { CapturePlan } from '@src/core'
-import { CLONE_NODE_LIMIT, ContractError } from '@src/core'
+import { CLONE_NODE_LIMIT, ContractError, ValueCloner } from '@src/core'
 import { createRecorder } from '@orkestrel/test'
-import { ValueCloner } from '../../../src/core/ValueCloner.js'
 import {
 	buildCyclicArray,
+	buildCyclicCapturePlan,
 	buildCyclicRecord,
 	buildHoledArray,
 	buildReportingRecord,
@@ -13,9 +13,11 @@ import {
 	createNullPrototypeRecord,
 	createRevokedProxy,
 	createThrowingGetter,
+	inspectPinnedPrototype,
 	SessionStore,
 	throwHostileAccess,
 	throwSentinel,
+	withReplacedProperty,
 } from '../../setup.js'
 import { describe, expect, it } from 'vitest'
 
@@ -37,7 +39,7 @@ describe('ValueCloner', () => {
 			],
 			reads.handler,
 		)
-		const clone = new ValueCloner(source, undefined).clone()
+		const clone = new ValueCloner(source).clone()
 
 		expect(clone).toEqual({ name: 'Ada', tags: ['admin', 'staff'] })
 		expect(reads.calls).toEqual([['name'], ['tags']])
@@ -54,9 +56,9 @@ describe('ValueCloner', () => {
 	})
 
 	it('keeps a null prototype, an inner hole, and a trailing hole', () => {
-		const record = new ValueCloner(createNullPrototypeRecord(), undefined).clone()
-		const sparse = new ValueCloner(buildSparseArray(), undefined).clone()
-		const trailing = new ValueCloner(buildHoledArray(['a', 'b'], 1), undefined).clone()
+		const record = new ValueCloner(createNullPrototypeRecord()).clone()
+		const sparse = new ValueCloner(buildSparseArray()).clone()
+		const trailing = new ValueCloner(buildHoledArray(['a', 'b'], 1)).clone()
 
 		expect(Object.getPrototypeOf(record)).toBeNull()
 		expect(record).toEqual(createNullPrototypeRecord())
@@ -77,8 +79,8 @@ describe('ValueCloner', () => {
 			},
 		)
 		const list = Object.defineProperty([1], 'note', { value: 'x', enumerable: false })
-		const clone = Object(new ValueCloner(source, undefined).clone())
-		const copied = Object(new ValueCloner(list, undefined).clone())
+		const clone = Object(new ValueCloner(source).clone())
+		const copied = Object(new ValueCloner(list).clone())
 
 		expect(Reflect.ownKeys(clone)).toEqual(['name', 'hidden', symbol])
 		expect(Object.getOwnPropertyDescriptor(clone, 'hidden')).toMatchObject({
@@ -107,7 +109,7 @@ describe('ValueCloner', () => {
 				[symbol]: { value: limits, enumerable: true },
 			},
 		)
-		const clone = Object(new ValueCloner(source, undefined).clone())
+		const clone = Object(new ValueCloner(source).clone())
 
 		expect(Object.keys(clone)).toEqual(['category'])
 		expect(Object.getOwnPropertyDescriptor(clone, 'min')).toMatchObject({
@@ -122,9 +124,9 @@ describe('ValueCloner', () => {
 
 	it('keeps sharing and cycles through one copy per source', () => {
 		const shared = { id: 1 }
-		const pair = Object(new ValueCloner({ left: shared, right: shared }, undefined).clone())
-		const record = Object(new ValueCloner(buildCyclicRecord(), undefined).clone())
-		const array = Object(new ValueCloner(buildCyclicArray(), undefined).clone())
+		const pair = Object(new ValueCloner({ left: shared, right: shared }).clone())
+		const record = Object(new ValueCloner(buildCyclicRecord()).clone())
+		const array = Object(new ValueCloner(buildCyclicArray()).clone())
 
 		expect(pair.left).toBe(pair.right)
 		expect(pair.left).not.toBe(shared)
@@ -144,11 +146,11 @@ describe('ValueCloner', () => {
 			tail: undefined,
 			items: undefined,
 		}
-		const clone = Object(new ValueCloner({ store, ttl: 5 }, plan).clone())
+		const clone = Object(new ValueCloner({ store, ttl: 5 }, { plan }).clone())
 
 		expect(clone.store).toBe(store)
 		expect(clone.ttl).toBe(5)
-		expect(new ValueCloner(store, HELD).clone()).toBe(store)
+		expect(new ValueCloner(store, { plan: HELD }).clone()).toBe(store)
 	})
 
 	it.each([
@@ -172,10 +174,10 @@ describe('ValueCloner', () => {
 			}),
 		],
 	])('holds %s by identity and reads none of its members', (_name, value) => {
-		const clone = Object(new ValueCloner({ value }, undefined).clone())
+		const clone = Object(new ValueCloner({ value }).clone())
 
 		expect(clone.value).toBe(value)
-		expect(new ValueCloner(value, undefined).clone()).toBe(value)
+		expect(new ValueCloner(value).clone()).toBe(value)
 	})
 
 	it('copies one source at a free position and holds it at an interface position in one walk', () => {
@@ -187,10 +189,10 @@ describe('ValueCloner', () => {
 			items: undefined,
 		}
 		const first = Object(
-			new ValueCloner({ held: implementation, free: implementation }, plan).clone(),
+			new ValueCloner({ held: implementation, free: implementation }, { plan }).clone(),
 		)
 		const second = Object(
-			new ValueCloner({ free: implementation, held: implementation }, plan).clone(),
+			new ValueCloner({ free: implementation, held: implementation }, { plan }).clone(),
 		)
 
 		expect(first.held).toBe(implementation)
@@ -212,8 +214,8 @@ describe('ValueCloner', () => {
 			tail: undefined,
 			items: undefined,
 		}
-		const first = Object(new ValueCloner({ planned: bag, free: bag }, plan).clone())
-		const second = Object(new ValueCloner({ free: bag, planned: bag }, plan).clone())
+		const first = Object(new ValueCloner({ planned: bag, free: bag }, { plan }).clone())
+		const second = Object(new ValueCloner({ free: bag, planned: bag }, { plan }).clone())
 
 		expect(first.planned).not.toBe(first.free)
 		expect(first.planned.store).toBe(implementation)
@@ -237,9 +239,9 @@ describe('ValueCloner', () => {
 			items: HELD,
 		}
 		const clone = Object(
-			new ValueCloner({ declared: implementation, extra: implementation }, plan).clone(),
+			new ValueCloner({ declared: implementation, extra: implementation }, { plan }).clone(),
 		)
-		const list = Object(new ValueCloner([implementation, implementation], listed).clone())
+		const list = Object(new ValueCloner([implementation, implementation], { plan: listed }).clone())
 
 		expect(clone.declared).not.toBe(implementation)
 		expect(clone.extra).toBe(implementation)
@@ -250,9 +252,9 @@ describe('ValueCloner', () => {
 	it('admits a snapshot of exactly the node limit and refuses one node past it with code clone', () => {
 		const within = new Array<number>(CLONE_NODE_LIMIT - 1).fill(0)
 		const past = new Array<number>(CLONE_NODE_LIMIT).fill(0)
-		const error = captureContractError(() => new ValueCloner(past, undefined).clone())
+		const error = captureContractError(() => new ValueCloner(past).clone())
 
-		expect(Reflect.get(Object(new ValueCloner(within, undefined).clone()), 'length')).toBe(
+		expect(Reflect.get(Object(new ValueCloner(within).clone()), 'length')).toBe(
 			CLONE_NODE_LIMIT - 1,
 		)
 		expect(error.code).toBe('clone')
@@ -266,10 +268,8 @@ describe('ValueCloner', () => {
 			get: throwSentinel(sentinel),
 			enumerable: true,
 		})
-		const read = captureContractError(() => new ValueCloner({ nested: member }, undefined).clone())
-		const revoked = captureContractError(() =>
-			new ValueCloner(createRevokedProxy(), undefined).clone(),
-		)
+		const read = captureContractError(() => new ValueCloner({ nested: member }).clone())
+		const revoked = captureContractError(() => new ValueCloner(createRevokedProxy()).clone())
 
 		expect(read).toBeInstanceOf(ContractError)
 		expect(read.code).toBe('structure')
@@ -287,7 +287,7 @@ describe('ValueCloner', () => {
 			enumerable: true,
 		})
 		const read = captureContractError(() =>
-			new ValueCloner({ list: [{ ok: 1 }, { deep: { member } }] }, undefined).clone(),
+			new ValueCloner({ list: [{ ok: 1 }, { deep: { member } }] }).clone(),
 		)
 
 		expect(read.message).toBe('own: member could not be read')
@@ -296,13 +296,106 @@ describe('ValueCloner', () => {
 
 	it('replays its settled snapshot and its settled refusal without another read', () => {
 		const reads = createRecorder<readonly [string]>()
-		const cloner = new ValueCloner(buildReportingRecord([['id', 7]], reads.handler), undefined)
-		const failing = new ValueCloner(createThrowingGetter(), undefined)
+		const cloner = new ValueCloner(buildReportingRecord([['id', 7]], reads.handler))
+		const failing = new ValueCloner(createThrowingGetter())
 		const clone = cloner.clone()
 		const refused = captureContractError(() => failing.clone())
 
 		expect(cloner.clone()).toBe(clone)
 		expect(reads.calls).toEqual([['id']])
 		expect(captureContractError(() => failing.clone())).toBe(refused)
+	})
+
+	it('pins prototype members, validates plan options, accepts minimal held leaves, and resists WeakMap.prototype replacement', () => {
+		for (const member of inspectPinnedPrototype(ValueCloner.prototype)) {
+			expect(member.configurable).toBe(false)
+			expect(member.writable).toBe(false)
+			expect(member.replaced).toBe(false)
+		}
+
+		// Legacy positional CapturePlan refused as unknown key 'held'
+		expect(captureContractError(() => Reflect.construct(ValueCloner, [{ a: 1 }, HELD])).code).toBe(
+			'structure',
+		)
+		// Unknown key on options bag refused
+		expect(
+			captureContractError(() => Reflect.construct(ValueCloner, [{ a: 1 }, { bogus: true }])).code,
+		).toBe('structure')
+		// Cyclic CapturePlan refused
+		expect(
+			captureContractError(() =>
+				Reflect.construct(ValueCloner, [{ a: 1 }, { plan: buildCyclicCapturePlan() }]),
+			).code,
+		).toBe('cycle')
+		// Invalid nested plan refused
+		expect(
+			captureContractError(() =>
+				Reflect.construct(ValueCloner, [{ a: 1 }, { plan: { held: 'yes', properties: {} } }]),
+			).code,
+		).toBe('structure')
+
+		// Minimal held leaf { held: true } accepted
+		const heldTarget = { run: encodeURI }
+		expect(Reflect.construct(ValueCloner, [heldTarget, { plan: { held: true } }]).clone()).toBe(
+			heldTarget,
+		)
+
+		// Mutable CapturePlan is never cached across post-call mutation
+		const mutableProps: Record<string, CapturePlan | undefined> = { store: HELD }
+		const mutablePlan: CapturePlan = {
+			held: false,
+			properties: mutableProps,
+			tail: undefined,
+			items: undefined,
+		}
+		const firstMutable = Object(
+			new ValueCloner({ store: heldTarget }, { plan: mutablePlan }).clone(),
+		)
+		expect(firstMutable.store).toBe(heldTarget)
+		mutableProps['store'] = undefined
+		const secondMutable = Object(
+			new ValueCloner({ store: heldTarget }, { plan: mutablePlan }).clone(),
+		)
+		expect(secondMutable.store).not.toBe(heldTarget)
+
+		// Frozen plan works and hits #plans cache even under WeakMap.prototype tampering
+		const frozenPlan: CapturePlan = Object.freeze({
+			held: false,
+			properties: Object.freeze(Object.assign(Object.create(null), { store: HELD })),
+			tail: undefined,
+			items: undefined,
+		})
+		const snapshot = Object(
+			withReplacedProperty(
+				WeakMap.prototype,
+				'get',
+				{
+					value: () => {
+						throw new Error('replaced WeakMap.prototype.get')
+					},
+					configurable: true,
+					writable: true,
+				},
+				() =>
+					withReplacedProperty(
+						WeakMap.prototype,
+						'set',
+						{
+							value: () => {
+								throw new Error('replaced WeakMap.prototype.set')
+							},
+							configurable: true,
+							writable: true,
+						},
+						() =>
+							Reflect.construct(ValueCloner, [
+								{ store: heldTarget, count: 1 },
+								{ plan: frozenPlan },
+							]).clone(),
+					),
+			),
+		)
+		expect(snapshot.store).toBe(heldTarget)
+		expect(snapshot.count).toBe(1)
 	})
 })
