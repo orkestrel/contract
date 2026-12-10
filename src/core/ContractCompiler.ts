@@ -762,7 +762,7 @@ export class ContractCompiler<
 	}
 
 	#trackGuard(plan: Guard<unknown>): Guard<unknown> {
-		return (value: unknown): value is unknown => EvaluationScope.run(plan, value)
+		return (value: unknown): value is unknown => EvaluationScope.execute(plan, value)
 	}
 
 	// The diagnostic families reuse only the CLEAN verdict, because a fault
@@ -774,7 +774,7 @@ export class ContractCompiler<
 	#trackFaults<T>(
 		plan: (value: unknown, path: readonly string[], built?: boolean) => readonly T[],
 	): (value: unknown, path: readonly string[], built?: boolean) => readonly T[] {
-		return (value, path, built) => EvaluationScope.run(plan, value, path, true, built)
+		return (value, path, built) => EvaluationScope.execute(plan, value, path, true, built)
 	}
 
 	// What tells a union's arms apart, when anything does: a property every arm is an
@@ -3229,7 +3229,7 @@ export class ContractCompiler<
 		return (value: unknown): Result<unknown, ContractRefusal> => {
 			try {
 				const snapshot = new ValueCloner(value, options).clone()
-				return EvaluationScope.run(
+				return EvaluationScope.execute(
 					(owned: unknown) => ContractCompiler.#judge(judges, owned),
 					snapshot,
 				)

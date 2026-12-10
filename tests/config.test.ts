@@ -41,6 +41,7 @@ import policyPlugin, {
 	FUNCTION_SOURCE_FILES,
 	HIDDEN_RULE,
 	LET_RULE,
+	METHOD_RULE,
 	MOCKING_RULE,
 	MUTABLE_RULE,
 	HELPER_RULE,
@@ -135,6 +136,10 @@ import {
 } from './setupPolicy.js'
 import { describe, expect, it } from 'vitest'
 import { defaultExclude } from 'vitest/config'
+
+function computeExpectedPolicyHash(text: string): string {
+	return `'sha256-${createHash('sha256').update(text, 'utf8').digest('base64')}'`
+}
 
 describe('selected faces', () => {
 	it('collects each selected sheet proof from the effective project root and rejects a wrong root', async () => {
@@ -3797,6 +3802,95 @@ createSomething({
 		],
 	})
 
+	tester.run('no-misnamed-method', METHOD_RULE, {
+		valid: [
+			{
+				name: 'accepts a private method named for a lifecycle synonym',
+				filename: 'src/core/Session.ts',
+				code: 'export class Session { #run(): void {} start(): void { this.#run() } }',
+			},
+			{
+				name: 'accepts the bare get and set verbs',
+				filename: 'src/core/Session.ts',
+				code: 'export class Session { get(): number { return 1 } set(): void {} }',
+			},
+			{
+				name: 'accepts the mirrored Web Storage names',
+				filename: 'src/core/Session.ts',
+				code: 'export class Session { getItem(): string { return "" } setItem(): void {} }',
+			},
+			{
+				name: 'accepts a one-word verb that opens with a lifecycle synonym',
+				filename: 'src/core/Session.ts',
+				code: 'export class Session { settle(): void {} getter(): number { return 1 } }',
+			},
+			{
+				name: 'accepts an object-literal method named for a lifecycle synonym',
+				filename: 'src/core/helpers.ts',
+				code: 'export const SESSION = { cancel(): void {} }',
+			},
+			{
+				name: 'accepts a constructor, a getter, and a setter',
+				filename: 'src/core/Session.ts',
+				code: 'export class Session { constructor() {} get value(): number { return 1 } set value(next: number) { void next } }',
+			},
+			{
+				name: 'accepts a computed method key',
+				filename: 'src/core/Session.ts',
+				code: "export class Session { ['run'](): void {} }",
+			},
+			{
+				name: 'accepts a method of an ambient declaration file',
+				filename: 'src/core/types.d.ts',
+				code: 'export declare class Session { run(): void }',
+			},
+		],
+		invalid: [
+			{
+				name: 'rejects cancel [membership: lifecycle synonyms of the fixed vocabulary]',
+				filename: 'src/core/Session.ts',
+				code: 'export class Session { cancel(): void {} }',
+				errors: [{ messageId: 'synonym', data: { name: 'cancel', replacement: 'abort' } }],
+			},
+			{
+				name: 'rejects reset [membership: lifecycle synonyms of the fixed vocabulary]',
+				filename: 'src/core/Session.ts',
+				code: 'export class Session { reset(): void {} }',
+				errors: [{ messageId: 'synonym', data: { name: 'reset', replacement: 'clear' } }],
+			},
+			{
+				name: 'rejects run [membership: lifecycle synonyms of the fixed vocabulary]',
+				filename: 'src/core/Session.ts',
+				code: 'export class Session { static run(): void {} }',
+				errors: [{ messageId: 'synonym', data: { name: 'run', replacement: 'execute' } }],
+			},
+			{
+				name: 'rejects an abstract run [membership: lifecycle synonyms of the fixed vocabulary]',
+				filename: 'src/core/Base.ts',
+				code: 'export abstract class Base { abstract run(): void }',
+				errors: [{ messageId: 'synonym', data: { name: 'run', replacement: 'execute' } }],
+			},
+			{
+				name: 'rejects a get prefix [membership: accessor-prefixed class methods]',
+				filename: 'src/core/Session.ts',
+				code: 'export class Session { getValue(): number { return 1 } }',
+				errors: [{ messageId: 'accessor', data: { name: 'getValue' } }],
+			},
+			{
+				name: 'rejects a set prefix [membership: accessor-prefixed class methods]',
+				filename: 'src/core/Session.ts',
+				code: 'export class Session { setValue(next: number): void { void next } }',
+				errors: [{ messageId: 'accessor', data: { name: 'setValue' } }],
+			},
+			{
+				name: 'rejects a method of a class expression [membership: lifecycle synonyms of the fixed vocabulary]',
+				filename: 'src/core/helpers.ts',
+				code: 'export const SESSION = class { run(): void {} }',
+				errors: [{ messageId: 'synonym', data: { name: 'run', replacement: 'execute' } }],
+			},
+		],
+	})
+
 	tester.run('no-malformed-summary', VOICE_RULE, {
 		valid: [
 			{
@@ -5742,6 +5836,7 @@ createSomething({
 			['policy/no-host-line-endings', POLICY_ENDING_GLOBS, []],
 			['policy/no-misplaced-type', POLICY_PLACEMENT_GLOBS, []],
 			['policy/no-mutable-property', POLICY_PLACEMENT_GLOBS, []],
+			['policy/no-misnamed-method', POLICY_PLACEMENT_GLOBS, []],
 		]
 		expect(inspectPolicyBindings(parsed, bindings)).toEqual([])
 		// The control: the title override keeps its files and loses every rule, and the title rule moves
@@ -5822,6 +5917,7 @@ createSomething({
 		expect(declared).toContain('no-cross-vue-face')
 		expect(declared).toContain('no-malformed-script')
 		expect(declared).toContain('no-mutable-property')
+		expect(declared).toContain('no-misnamed-method')
 		expect(declared).toContain('no-test-helper')
 		expect(declared).toContain('no-malformed-title')
 		expect(declared).toContain('no-branched-case')
@@ -5930,6 +6026,18 @@ createSomething({
 					'void ParameterMember',
 					'void PublicMember',
 					'void OuterFunction',
+				].join('\n'),
+			)
+			// Each method name the fixed vocabulary refuses draws one diagnostic, so the file draws four.
+			scratch.write(
+				'src/violations/Session.ts',
+				[
+					'export class Session {',
+					'\tcancel(): void {}',
+					'\treset(): void {}',
+					'\trun(): void {}',
+					'\tgetValue(): number { return 1 }',
+					'}',
 				].join('\n'),
 			)
 			scratch.write(
@@ -6202,7 +6310,10 @@ createSomething({
 					'/** Holds one runtime-private value. */',
 					'export class CleanMember {',
 					'\t#value = 1',
-					'\tvalue(): number { return this.#value }',
+					'\tvalue(): number { return this.#run() }',
+					'\tgetItem(key: string): string { return key }',
+					'\tget size(): number { return this.#value }',
+					'\t#run(): number { return this.#value }',
 					'}',
 				].join('\n'),
 			)
@@ -6315,6 +6426,7 @@ createSomething({
 					filename: '.agents/skills/sample/scripts/malformed.ts',
 				},
 				{ code: 'policy(no-mutable-property)', filename: 'src/violations/types.ts' },
+				{ code: 'policy(no-misnamed-method)', filename: 'src/violations/Session.ts' },
 				{ code: 'eslint(no-restricted-imports)', filename: 'tests/setup.ts' },
 				{ code: 'eslint(no-restricted-imports)', filename: 'tests/setupBrowser.ts' },
 				{ code: 'eslint(no-restricted-imports)', filename: 'tests/setupIsolation.ts' },
@@ -6411,6 +6523,13 @@ createSomething({
 						`policy(no-mutable-property) ${normalizePolicyFilename(comparisonRoot, 'src/violations/types.ts')}`,
 				),
 			).toHaveLength(2)
+			expect(
+				violationCodes.filter(
+					(code) =>
+						code ===
+						`policy(no-misnamed-method) ${normalizePolicyFilename(comparisonRoot, 'src/violations/Session.ts')}`,
+				),
+			).toHaveLength(4)
 			// The fences replace only the restriction of the files they name: a setup module that
 			// imports a Node module or a vitest helper the law admits, a browser-enabled helper module
 			// the law admits, and a setup proof that registers tests all draw the root arrival
@@ -6497,6 +6616,156 @@ describe('configuration helpers', () => {
 		expect(() => configHelpers.stampPage('<meta name="build-id" content="old">\n' + html)).toThrow(
 			'A showcase page must carry at most one well-formed build stamp line.',
 		)
+	})
+
+	it('hashes inline executable scripts and styles into head Content-Security-Policy meta tags idempotently', () => {
+		const scriptBody = '  const x = 1;\n  const y = 2;\n'
+		const crlfScriptBody = '  const x = 1;\r\n  const y = 2;\r'
+		const styleBody = 'body { color: #111; }\n'
+		const scriptHash = computeExpectedPolicyHash(scriptBody)
+		const styleHash = computeExpectedPolicyHash(styleBody)
+		const page = [
+			'<!doctype html>',
+			'<html>',
+			'\t<head>',
+			"\t\t<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'; script-src 'self' 'sha256-staleHash'; style-src 'self'\" />",
+			'\t\t<!-- <script>alert("commented")</script><style>body{display:none}</style><meta http-equiv="Content-Security-Policy" content="script-src \'self\'"> -->',
+			'\t\t<script type="application/json">{"ignored":true}</script>',
+			'\t\t<script type="application/ld+json">{"@type":"WebSite"}</script>',
+			'\t\t<script src="./external.js">ignored()</script>',
+			'\t\t<script></script>',
+			'\t\t<style></style>',
+			'\t</head>',
+			'\t<body>',
+			`\t\t<style>${styleBody}</style>`,
+			`\t\t<style>${styleBody}</style>`,
+			`\t\t<script type="module">${crlfScriptBody}</script>`,
+			`\t\t<script data-src="local">${scriptBody}</script>`,
+			'\t</body>',
+			'</html>',
+			'',
+		].join('\n')
+		const rewritten = configHelpers.hashShowcasePolicy(page)
+		expect(rewritten).toContain(
+			`content="default-src 'self'; script-src 'self' ${scriptHash}; style-src 'self' ${styleHash}"`,
+		)
+		expect(rewritten).not.toContain('sha256-staleHash')
+		expect(rewritten.match(new RegExp(scriptHash.replaceAll('+', '\\+'), 'gu'))).toHaveLength(1)
+		expect(rewritten.match(new RegExp(styleHash.replaceAll('+', '\\+'), 'gu'))).toHaveLength(1)
+		// Whitespace is preserved (not trimmed) and CRLF/CR normalize to LF before hashing.
+		expect(scriptHash).not.toBe(computeExpectedPolicyHash(scriptBody.trim()))
+		expect(configHelpers.hashShowcasePolicy(rewritten)).toBe(rewritten)
+		// Combines idempotently with stampPage.
+		const stamped = configHelpers.stampPage(rewritten)
+		expect(configHelpers.stampPage(configHelpers.hashShowcasePolicy(stamped))).toBe(stamped)
+		expect(stamped).toContain(`content="${configHelpers.computeStamp(stamped)}"`)
+	})
+
+	it('respects script-src-elem, style-src-elem, default-src fallback, unsafe-inline, none, and first-wins CSP3 rules', () => {
+		const script = 'console.log("ok")'
+		const style = 'h1 { margin: 0; }'
+		const scriptHash = computeExpectedPolicyHash(script)
+		const styleHash = computeExpectedPolicyHash(style)
+
+		// Derives script-src and style-src from default-src 'self' while leaving default-src untouched.
+		const fromDefault = configHelpers.hashShowcasePolicy(
+			`<head><meta http-equiv="content-security-policy" content="default-src 'self' https://cdn.example"></head><body><script>${script}</script><style>${style}</style></body>`,
+		)
+		expect(fromDefault).toContain(
+			`content="default-src 'self' https://cdn.example; script-src 'self' https://cdn.example ${scriptHash}; style-src 'self' https://cdn.example ${styleHash}"`,
+		)
+		expect(configHelpers.hashShowcasePolicy(fromDefault)).toBe(fromDefault)
+
+		// Prefers script-src-elem and style-src-elem over script-src and style-src.
+		const elemPrecedence = configHelpers.hashShowcasePolicy(
+			`<head><meta HTTP-EQUIV="Content-Security-Policy" content="script-src 'self'; script-src-elem 'self'; style-src 'self'; style-src-elem 'self'"></head><script>${script}</script><style>${style}</style>`,
+		)
+		expect(elemPrecedence).toContain(
+			`content="script-src 'self'; script-src-elem 'self' ${scriptHash}; style-src 'self'; style-src-elem 'self' ${styleHash}"`,
+		)
+
+		// Leaves 'unsafe-inline' and 'none' untouched (including through default-src or first-wins duplicates).
+		const unsafeInline = `<head><meta http-equiv="Content-Security-Policy" content="script-src 'unsafe-inline'; style-src 'none'"></head><script>${script}</script><style>${style}</style>`
+		expect(configHelpers.hashShowcasePolicy(unsafeInline)).toBe(unsafeInline)
+
+		const defaultNone = `<head><meta http-equiv="Content-Security-Policy" content="default-src 'none'"></head><script>${script}</script><style>${style}</style>`
+		expect(configHelpers.hashShowcasePolicy(defaultNone)).toBe(defaultNone)
+
+		const firstWinsUnsafe = `<head><meta http-equiv="Content-Security-Policy" content="script-src 'unsafe-inline'; script-src 'self'"></head><script>${script}</script>`
+		expect(configHelpers.hashShowcasePolicy(firstWinsUnsafe)).toBe(firstWinsUnsafe)
+
+		const firstWinsStrict = configHelpers.hashShowcasePolicy(
+			`<head><meta http-equiv="Content-Security-Policy" content="script-src 'self'; script-src 'unsafe-inline'"></head><script>${script}</script>`,
+		)
+		expect(firstWinsStrict).toContain(
+			`content="script-src 'self' ${scriptHash}; script-src 'unsafe-inline'"`,
+		)
+	})
+
+	it('leaves literal CSP strings inside scripts, body meta tags, and non-CSP meta tags untouched while updating multiple head policies', () => {
+		const scriptWithLiteralMeta =
+			'const s = \'<meta http-equiv="Content-Security-Policy" content="script-src \\\'self\\\'">\'; const h = "</head>";'
+		const secondScript = 'window.boot = true;'
+		const hashOne = computeExpectedPolicyHash(scriptWithLiteralMeta)
+		const hashTwo = computeExpectedPolicyHash(secondScript)
+		const html = [
+			'<html>',
+			'<head>',
+			'<meta name="description" content="script-src \'self\'" />',
+			'<meta http-equiv="Content-Security-Policy" content="script-src \'self\'" />',
+			'<meta http-equiv="Content-Security-Policy" content=\'script-src https://app.example\' />',
+			`<script type="text/javascript; charset=utf-8">${scriptWithLiteralMeta}</script>`,
+			'</head>',
+			'<body>',
+			'<meta http-equiv="Content-Security-Policy" content="script-src \'self\'" />',
+			`<script type="importmap">${secondScript}</script>`,
+			'</body>',
+			'</html>',
+		].join('\n')
+		const rewritten = configHelpers.hashShowcasePolicy(html)
+		expect(rewritten).toContain('<meta name="description" content="script-src \'self\'" />')
+		expect(rewritten).toContain(
+			`<meta http-equiv="Content-Security-Policy" content="script-src 'self' ${hashOne} ${hashTwo}" />`,
+		)
+		expect(rewritten).toContain(
+			`<meta http-equiv="Content-Security-Policy" content="script-src https://app.example ${hashOne} ${hashTwo}" />`,
+		)
+		expect(rewritten).toContain(scriptWithLiteralMeta)
+		expect(rewritten).toContain(
+			'<body>\n<meta http-equiv="Content-Security-Policy" content="script-src \'self\'" />',
+		)
+	})
+
+	it('recognizes all standard inline JavaScript MIME types and special script types', () => {
+		const types = [
+			'',
+			'module',
+			'importmap',
+			'speculationrules',
+			'text/javascript',
+			'application/javascript',
+			'text/ecmascript',
+			'application/ecmascript',
+			'application/x-javascript',
+			'text/jscript',
+			'text/livescript',
+			'text/javascript1.0',
+			'text/javascript1.1',
+			'text/javascript1.2',
+			'text/javascript1.3',
+			'text/javascript1.4',
+			'text/javascript1.5',
+			'TEXT/JAVASCRIPT; charset=UTF-8',
+		]
+		const scripts = types.map(
+			(type, index) => `<script type="${type}">const v${index} = ${index};</script>`,
+		)
+		const expectedHashes = types.map((_, index) =>
+			computeExpectedPolicyHash(`const v${index} = ${index};`),
+		)
+		const page = `<head><meta http-equiv="Content-Security-Policy" content="script-src 'self'"></head><body>${scripts.join('')}</body>`
+		const rewritten = configHelpers.hashShowcasePolicy(page)
+		expect(rewritten).toContain(`content="script-src 'self' ${expectedHashes.join(' ')}"`)
 	})
 
 	it('resolves externals from peers, refused packages, and published siblings', () => {

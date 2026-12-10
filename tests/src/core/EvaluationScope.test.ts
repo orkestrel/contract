@@ -16,10 +16,10 @@ describe('EvaluationScope', () => {
 	])('opens a scope for %s that recalls a clean answer', (_name, value) => {
 		const asked = createRecorder<readonly [unknown]>()
 		const plan = buildCleanPlan(asked.handler)
-		const answers = EvaluationScope.run(
+		const answers = EvaluationScope.execute(
 			(subject) => [
-				EvaluationScope.run(plan, subject, [], true),
-				EvaluationScope.run(plan, subject, ['again'], true),
+				EvaluationScope.execute(plan, subject, [], true),
+				EvaluationScope.execute(plan, subject, ['again'], true),
 			],
 			value,
 		)
@@ -30,10 +30,10 @@ describe('EvaluationScope', () => {
 	it('asks the plan every time about a primitive, which no scope can hold', () => {
 		const asked = createRecorder<readonly [unknown]>()
 		const plan = buildCleanPlan(asked.handler)
-		EvaluationScope.run(
+		EvaluationScope.execute(
 			(subject) => [
-				EvaluationScope.run(plan, subject, [], true),
-				EvaluationScope.run(plan, subject, [], true),
+				EvaluationScope.execute(plan, subject, [], true),
+				EvaluationScope.execute(plan, subject, [], true),
 			],
 			'session',
 		)
@@ -46,7 +46,7 @@ describe('EvaluationScope', () => {
 			const contract = createContract(STORE_DECLARATION)
 			const reads = createRecorder<readonly [string]>()
 			const store = buildCountedStore(form, reads.handler)
-			const answers = EvaluationScope.run(
+			const answers = EvaluationScope.execute(
 				(subject) => [contract.audit(subject), contract.parse(subject)],
 				store,
 			)
@@ -73,20 +73,20 @@ describe('EvaluationScope', () => {
 				configurable: true,
 			}),
 		).toThrow(TypeError)
-		expect(() => Object.defineProperty(EvaluationScope, 'run', { value: () => undefined })).toThrow(
-			TypeError,
-		)
+		expect(() =>
+			Object.defineProperty(EvaluationScope, 'execute', { value: () => undefined }),
+		).toThrow(TypeError)
 		const evalDesc = Object.getOwnPropertyDescriptor(EvaluationScope.prototype, 'evaluate')
 		expect(evalDesc?.configurable).toBe(false)
 		expect(evalDesc?.writable).toBe(false)
 	})
 
-	it('refuses a non-function plan on run and evaluate and memoizes direct evaluate calls', () => {
-		const runError = captureContractError(() =>
-			Reflect.apply(EvaluationScope.run, EvaluationScope, [null, {}]),
+	it('refuses a non-function plan on execute and evaluate and memoizes direct evaluate calls', () => {
+		const executeError = captureContractError(() =>
+			Reflect.apply(EvaluationScope.execute, EvaluationScope, [null, {}]),
 		)
-		expect(runError.code).toBe('structure')
-		expect(runError.context?.path).toEqual(['plan'])
+		expect(executeError.code).toBe('structure')
+		expect(executeError.context?.path).toEqual(['plan'])
 
 		const scope = new EvaluationScope()
 		const evalError = captureContractError(() =>

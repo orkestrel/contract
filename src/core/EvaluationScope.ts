@@ -32,7 +32,7 @@ export class EvaluationScope implements EvaluationScopeInterface {
 	 * @returns The evaluated or memoized answer
 	 * @throws {ContractError} Thrown when the `plan` parameter is not a function
 	 */
-	static run<T>(
+	static execute<T>(
 		plan: EvaluationFunction<T>,
 		value: unknown,
 		path: readonly string[] = EvaluationScope.#path,

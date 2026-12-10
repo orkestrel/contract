@@ -198,7 +198,12 @@ await new GuideCommand({
 		readonly dataStatics: readonly string[]
 		readonly accessorStatics: readonly string[]
 	}> = [
-		{ name: 'EvaluationScope', value: EvaluationScope, dataStatics: ['run'], accessorStatics: [] },
+		{
+			name: 'EvaluationScope',
+			value: EvaluationScope,
+			dataStatics: ['execute'],
+			accessorStatics: [],
+		},
 		{ name: 'FaultShaper', value: FaultShaper, dataStatics: [], accessorStatics: ['shape'] },
 		{
 			name: 'ShapePass',
