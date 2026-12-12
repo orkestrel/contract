@@ -1,13 +1,78 @@
 // Times the field read a database pays per condition per row, the presence mask every compiled
-// object guard derives per call, and the preview a refusal carries. Each answer is asserted before
-// its cell is timed, and each preview cell annotates its median latency in milliseconds.
-import { buildPositions, ContractError, preview, readPresence, resolveField } from '@src/core'
+// object guard derives per call, the constructor option bag a runner resolves, and the preview a
+// refusal carries. Each answer is asserted before its cell is timed, and each preview cell
+// annotates its median latency in milliseconds.
+import {
+	buildPositions,
+	ContractError,
+	defaultOption,
+	groupOption,
+	isFunction,
+	isInteger,
+	isMap,
+	isRecord,
+	isString,
+	lazyOption,
+	optionalOption,
+	preview,
+	readPresence,
+	requiredOption,
+	resolveField,
+	resolveOptionFields,
+} from '@src/core'
 import { ROW_BENCH_VALUE } from '../../setup.js'
 import { expect, it } from 'vitest'
 
 const NAMES = Object.freeze(Object.keys(ROW_BENCH_VALUE))
 const POSITIONS = buildPositions(['id', 'organization', 'rank', 'body', 'active'])
 const NESTED = Object.freeze({ row: ROW_BENCH_VALUE })
+// A runner's option bag: mostly optional and defaulted fields, one lazy field, one nested group.
+const RUNNER_FIELDS = {
+	on: optionalOption(isRecord),
+	error: optionalOption(isFunction),
+	concurrency: defaultOption(isInteger, 4),
+	retries: defaultOption(isInteger, 0),
+	label: optionalOption(isString),
+	cache: lazyOption(isMap, () => new Map<string, number>()),
+	retry: groupOption({
+		attempts: defaultOption(isInteger, 3),
+		delay: optionalOption(isInteger),
+	}),
+}
+const FULL_FIELDS = { id: requiredOption(isString), ...RUNNER_FIELDS }
+const FULL_HOOKS = Object.freeze({})
+const FULL_CACHE = new Map([['warm', 1]])
+const FULL_SOURCE = Object.freeze({
+	id: 'runner-1',
+	on: FULL_HOOKS,
+	error: String,
+	concurrency: 8,
+	retries: 2,
+	label: 'nightly',
+	cache: FULL_CACHE,
+	retry: Object.freeze({ attempts: 5, delay: 100 }),
+})
+const OPTION_REFUSE = (fault: { readonly reason: string }): Error => new Error(fault.reason)
+
+it('resolves an absent runner option bag to its defaults', async ({ bench }) => {
+	expect(
+		resolveOptionFields(undefined, RUNNER_FIELDS, { door: 'new Runner', refuse: OPTION_REFUSE }),
+	).toStrictEqual({ concurrency: 4, retries: 0, cache: new Map(), retry: { attempts: 3 } })
+	const result = await bench('resolves an absent runner option bag to its defaults', {}, () => {
+		resolveOptionFields(undefined, RUNNER_FIELDS, { door: 'new Runner', refuse: OPTION_REFUSE })
+	}).run({ time: 1000 })
+	expect(result.state).toBe('completed')
+})
+
+it('resolves a runner option bag that supplies every field', async ({ bench }) => {
+	expect(
+		resolveOptionFields(FULL_SOURCE, FULL_FIELDS, { door: 'new Runner', refuse: OPTION_REFUSE }),
+	).toStrictEqual({ ...FULL_SOURCE, retry: { attempts: 5, delay: 100 } })
+	const result = await bench('resolves a runner option bag that supplies every field', {}, () => {
+		resolveOptionFields(FULL_SOURCE, FULL_FIELDS, { door: 'new Runner', refuse: OPTION_REFUSE })
+	}).run({ time: 1000 })
+	expect(result.state).toBe('completed')
+})
 
 it('resolves a one-key path', async ({ bench }) => {
 	expect(resolveField(ROW_BENCH_VALUE, 'organization')).toBe('o1')

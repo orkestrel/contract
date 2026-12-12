@@ -7306,3 +7306,623 @@ describe('constructor option resolution', () => {
 		expect(config.onItem?.('ok')).toBe('ok')
 	})
 })
+
+// Bags shaped like a runner's and a controller's constructor options: mostly optional and defaulted
+// fields, one lazy field, and one nested group.
+const RUNNER_OPTION_FIELDS = {
+	on: door.optionalOption(door.isRecord),
+	error: door.optionalOption(door.isFunction),
+	concurrency: door.defaultOption(door.isInteger, 4),
+	retries: door.defaultOption(door.isInteger, 0),
+	label: door.optionalOption(door.isString),
+	cache: door.lazyOption(door.isMap, () => new Map<string, number>()),
+	retry: door.groupOption({
+		attempts: door.defaultOption(door.isInteger, 3),
+		delay: door.optionalOption(door.isInteger),
+	}),
+}
+const FULL_OPTION_FIELDS = { id: door.requiredOption(door.isString), ...RUNNER_OPTION_FIELDS }
+const FULL_OPTION_HOOKS = Object.freeze({})
+const FULL_OPTION_CACHE = new Map([['warm', 1]])
+const GROUPED_OPTION_FIELDS = {
+	name: door.requiredOption(door.isString),
+	retry: door.groupOption(
+		{
+			attempts: door.defaultOption(door.isInteger, 3),
+			delay: door.defaultOption(door.isInteger, 10),
+		},
+		{ normalize: (group) => ({ budget: group.attempts * group.delay }) },
+	),
+}
+const SMALL_OPTION_FIELDS = { size: door.defaultOption(door.isInteger, 8) }
+const LIMITED_OPTION_FIELDS = {
+	size: door.requiredOption(door.isInteger, { limit: 'an integer' }),
+	label: door.optionalOption(door.isString),
+}
+const PROXY_OPTION_FIELDS = {
+	label: door.optionalOption(door.isString),
+	concurrency: door.defaultOption(door.isInteger, 4),
+	size: door.defaultOption(door.isInteger, 8),
+}
+const OPTION_READ_FAILURE = new Error('unreadable option')
+const OPTION_SYMBOL_KEY = Symbol('extra')
+
+describe('resolveOptionFields', () => {
+	it.each([
+		{
+			load: 'empty',
+			source: undefined,
+			fields: RUNNER_OPTION_FIELDS,
+			keys: ['concurrency', 'retries', 'cache', 'retry'],
+			expected: { concurrency: 4, retries: 0, cache: new Map(), retry: { attempts: 3 } },
+		},
+		{
+			load: 'full',
+			source: {
+				id: 'runner-1',
+				on: FULL_OPTION_HOOKS,
+				error: String,
+				concurrency: 8,
+				retries: 2,
+				label: 'nightly',
+				cache: FULL_OPTION_CACHE,
+				retry: { attempts: 5, delay: 100 },
+			},
+			fields: FULL_OPTION_FIELDS,
+			keys: ['id', 'on', 'error', 'concurrency', 'retries', 'label', 'cache', 'retry'],
+			expected: {
+				id: 'runner-1',
+				on: FULL_OPTION_HOOKS,
+				error: String,
+				concurrency: 8,
+				retries: 2,
+				label: 'nightly',
+				cache: FULL_OPTION_CACHE,
+				retry: { attempts: 5, delay: 100 },
+			},
+		},
+		{
+			load: 'grouped',
+			source: { retry: { attempts: 2 }, name: 'sync' },
+			fields: GROUPED_OPTION_FIELDS,
+			keys: ['name', 'retry'],
+			expected: { name: 'sync', retry: { budget: 20 } },
+		},
+		{
+			load: 'small',
+			source: { size: 2 },
+			fields: SMALL_OPTION_FIELDS,
+			keys: ['size'],
+			expected: { size: 2 },
+		},
+	])('returns a frozen plain record in declared field order for the $load load', (row) => {
+		const resolved: unknown = door.resolveOptionFields(row.source, row.fields)
+
+		expect(resolved).toStrictEqual(row.expected)
+		expect(Object.keys(Object(resolved))).toEqual(row.keys)
+		expect(Object.getPrototypeOf(resolved)).toBe(Object.prototype)
+		expect(Object.isFrozen(resolved)).toBe(true)
+	})
+
+	it('keeps a declared __proto__ field as an own data key of a plain record', () => {
+		const resolved: unknown = door.resolveOptionFields(
+			{ ['__proto__']: 2 },
+			{
+				['__proto__']: door.defaultOption(door.isInteger, 8),
+				size: door.defaultOption(door.isInteger, 8),
+			},
+		)
+
+		expect(Object.getPrototypeOf(resolved)).toBe(Object.prototype)
+		expect(Object.keys(Object(resolved))).toEqual(['__proto__', 'size'])
+		expect(Object.getOwnPropertyDescriptor(resolved, '__proto__')?.value).toBe(2)
+		expect(Object.isFrozen(resolved)).toBe(true)
+	})
+
+	it('also freezes a nested group record and keeps the caller value identity of each field', () => {
+		const resolved = door.resolveOptionFields(
+			{ id: 'runner-1', cache: FULL_OPTION_CACHE, retry: { delay: 5 } },
+			FULL_OPTION_FIELDS,
+		)
+
+		expect(Object.isFrozen(resolved.retry)).toBe(true)
+		expect(Object.keys(resolved.retry)).toEqual(['attempts', 'delay'])
+		expect(resolved.cache).toBe(FULL_OPTION_CACHE)
+	})
+
+	it.each([
+		{
+			reason: 'record',
+			source: 7,
+			fields: LIMITED_OPTION_FIELDS,
+			fault: { reason: 'record', path: [], received: 7 },
+			message: 'openPool: options must be a plain record',
+		},
+		{
+			reason: 'read',
+			source: {
+				get size() {
+					throw OPTION_READ_FAILURE
+				},
+			},
+			fields: LIMITED_OPTION_FIELDS,
+			fault: { reason: 'read', path: ['size'], key: 'size', cause: OPTION_READ_FAILURE },
+			message: 'openPool: size could not be read',
+		},
+		{
+			reason: 'unknown',
+			source: { size: 1, typo: true },
+			fields: LIMITED_OPTION_FIELDS,
+			fault: { reason: 'unknown', path: ['typo'], key: 'typo', known: ['size', 'label'] },
+			message: 'openPool: unknown option "typo"; expected size, label',
+		},
+		{
+			reason: 'unknown symbol',
+			source: { size: 1, [OPTION_SYMBOL_KEY]: true },
+			fields: LIMITED_OPTION_FIELDS,
+			fault: {
+				reason: 'unknown',
+				path: ['Symbol(extra)'],
+				key: 'Symbol(extra)',
+				known: ['size', 'label'],
+			},
+			message: 'openPool: unknown option "Symbol(extra)"; expected size, label',
+		},
+		{
+			reason: 'missing',
+			source: { label: 'nightly' },
+			fields: LIMITED_OPTION_FIELDS,
+			fault: { reason: 'missing', path: ['size'], key: 'size', limit: 'an integer' },
+			message: 'openPool: missing required option size',
+		},
+		{
+			reason: 'invalid',
+			source: { size: 'nope' },
+			fields: LIMITED_OPTION_FIELDS,
+			fault: {
+				reason: 'invalid',
+				path: ['size'],
+				key: 'size',
+				limit: 'an integer',
+				received: 'nope',
+			},
+			message: 'openPool: size must be an integer',
+		},
+		{
+			reason: 'nested unknown',
+			source: { name: 'sync', retry: { tries: 1 } },
+			fields: GROUPED_OPTION_FIELDS,
+			fault: {
+				reason: 'unknown',
+				path: ['retry', 'tries'],
+				key: 'tries',
+				known: ['attempts', 'delay'],
+			},
+			message: 'openPool: unknown option "tries"; expected attempts, delay',
+		},
+		{
+			reason: 'nested invalid',
+			source: { name: 'sync', retry: { attempts: 'x' } },
+			fields: GROUPED_OPTION_FIELDS,
+			fault: { reason: 'invalid', path: ['retry', 'attempts'], key: 'attempts', received: 'x' },
+			message: 'openPool: retry.attempts must be a valid option',
+		},
+	])('passes the $reason fault with its exact path, key, and known keys to refuse', (row) => {
+		const faults = createRecorder<[fault: door.OptionFault]>()
+
+		expect(() =>
+			door.resolveOptionFields(row.source, row.fields, {
+				door: 'openPool',
+				refuse: (fault) => {
+					faults.handler(fault)
+					return door.optionFaultToError(fault, 'openPool')
+				},
+			}),
+		).toThrow(row.message)
+		expect(faults.calls).toStrictEqual([[row.fault]])
+	})
+
+	it.each([
+		{
+			reason: 'nested invalid',
+			source: { name: 'sync', retry: { attempts: 'x' } },
+			fields: GROUPED_OPTION_FIELDS,
+			fault: {
+				reason: 'invalid',
+				path: ['pool', 'retry', 'attempts'],
+				key: 'attempts',
+				received: 'x',
+			},
+			message: 'openPool: pool.retry.attempts must be a valid option',
+		},
+		{
+			reason: 'invalid',
+			source: { size: 'nope' },
+			fields: LIMITED_OPTION_FIELDS,
+			fault: {
+				reason: 'invalid',
+				path: ['pool', 'size'],
+				key: 'size',
+				limit: 'an integer',
+				received: 'nope',
+			},
+			message: 'openPool: pool.size must be an integer',
+		},
+		{
+			reason: 'missing',
+			source: { label: 'nightly' },
+			fields: LIMITED_OPTION_FIELDS,
+			fault: { reason: 'missing', path: ['pool', 'size'], key: 'size', limit: 'an integer' },
+			message: 'openPool: missing required option pool.size',
+		},
+	])('prefixes the $reason fault path with a string base path', (row) => {
+		const faults = createRecorder<[fault: door.OptionFault]>()
+
+		expect(() =>
+			door.resolveOptionFields(row.source, row.fields, {
+				door: 'openPool',
+				path: 'pool',
+				refuse: (fault) => {
+					faults.handler(fault)
+					return door.optionFaultToError(fault, 'openPool')
+				},
+			}),
+		).toThrow(row.message)
+		expect(faults.calls).toStrictEqual([[row.fault]])
+	})
+
+	it('still throws the built-path error for a caller path that holds a hole', () => {
+		const holey: string[] = []
+		holey[1] = 'pool'
+
+		expect(() => door.resolveOptionFields(undefined, SMALL_OPTION_FIELDS, { path: holey })).toThrow(
+			'A built path holds an absent segment',
+		)
+	})
+
+	it('raises a ContractError with the default door when no refuse mapper is supplied', () => {
+		const error = captureContractError(() =>
+			door.resolveOptionFields({ size: 'nope' }, LIMITED_OPTION_FIELDS),
+		)
+
+		expect(error.message).toBe('resolveOptions: size must be an integer')
+		expect(error.code).toBe('bound')
+		expect(error.context).toEqual({ path: ['size'], limit: 'an integer', received: '"nope"' })
+	})
+
+	it.each([
+		{
+			order: 'an unknown key before a field read',
+			source: {
+				get size() {
+					throw OPTION_READ_FAILURE
+				},
+				typo: 1,
+			},
+			fields: LIMITED_OPTION_FIELDS,
+			fault: { reason: 'unknown', path: ['typo'], key: 'typo', known: ['size', 'label'] },
+		},
+		{
+			order: 'the first unknown key in own-key order',
+			source: { first: 1, size: 1, second: 2 },
+			fields: LIMITED_OPTION_FIELDS,
+			fault: { reason: 'unknown', path: ['first'], key: 'first', known: ['size', 'label'] },
+		},
+		{
+			order: 'an unknown key in the last own position',
+			source: { size: 1, label: 'nightly', last: 2 },
+			fields: LIMITED_OPTION_FIELDS,
+			fault: { reason: 'unknown', path: ['last'], key: 'last', known: ['size', 'label'] },
+		},
+		{
+			order: 'a later field read before an earlier invalid value',
+			source: {
+				size: 'nope',
+				get label() {
+					throw OPTION_READ_FAILURE
+				},
+			},
+			fields: LIMITED_OPTION_FIELDS,
+			fault: { reason: 'read', path: ['label'], key: 'label', cause: OPTION_READ_FAILURE },
+		},
+		{
+			order: 'an earlier missing field before a later invalid value',
+			source: { label: 7 },
+			fields: LIMITED_OPTION_FIELDS,
+			fault: { reason: 'missing', path: ['size'], key: 'size', limit: 'an integer' },
+		},
+		{
+			order: 'an earlier invalid value before a later missing field',
+			source: { label: 7 },
+			fields: {
+				label: door.optionalOption(door.isString),
+				size: door.requiredOption(door.isInteger),
+			},
+			fault: { reason: 'invalid', path: ['label'], key: 'label', received: 7 },
+		},
+	])('raises $order', (row) => {
+		const faults = createRecorder<[fault: door.OptionFault]>()
+
+		expect(() =>
+			door.resolveOptionFields(row.source, row.fields, {
+				refuse: (fault) => {
+					faults.handler(fault)
+					return new Error('refused')
+				},
+			}),
+		).toThrow('refused')
+		expect(faults.calls).toStrictEqual([[row.fault]])
+	})
+
+	it('runs each own getter of the source once, in declared field order', () => {
+		const reads = createRecorder<[key: string]>()
+
+		const resolved = door.resolveOptionFields(
+			{
+				get label() {
+					reads.handler('label')
+					return 'nightly'
+				},
+				get concurrency() {
+					reads.handler('concurrency')
+					return 2
+				},
+			},
+			RUNNER_OPTION_FIELDS,
+		)
+
+		expect(reads.calls).toEqual([['concurrency'], ['label']])
+		expect(resolved.concurrency).toBe(2)
+		expect(resolved.label).toBe('nightly')
+	})
+
+	it('never runs an own getter when an unknown key is refused', () => {
+		const reads = createRecorder<[key: string]>()
+
+		expect(() =>
+			door.resolveOptionFields(
+				{
+					get size() {
+						reads.handler('size')
+						return 2
+					},
+					typo: 1,
+				},
+				LIMITED_OPTION_FIELDS,
+			),
+		).toThrow('resolveOptions: unknown option "typo"; expected size, label')
+		expect(reads.calls).toEqual([])
+	})
+
+	it('inspects a proxy source once per declared key after one own-key read', () => {
+		const traps = createRecorder<[trap: string, key?: PropertyKey]>()
+
+		const resolved = door.resolveOptionFields(
+			new Proxy(
+				{ label: 'nightly', concurrency: 2 },
+				{
+					getPrototypeOf(target) {
+						traps.handler('getPrototypeOf')
+						return Reflect.getPrototypeOf(target)
+					},
+					ownKeys(target) {
+						traps.handler('ownKeys')
+						return Reflect.ownKeys(target)
+					},
+					getOwnPropertyDescriptor(target, key) {
+						traps.handler('getOwnPropertyDescriptor', key)
+						return Reflect.getOwnPropertyDescriptor(target, key)
+					},
+					get(target, key, receiver) {
+						traps.handler('get', key)
+						return Reflect.get(target, key, receiver)
+					},
+				},
+			),
+			PROXY_OPTION_FIELDS,
+		)
+
+		expect(resolved).toStrictEqual({ label: 'nightly', concurrency: 2, size: 8 })
+		expect(traps.calls).toEqual([
+			['getPrototypeOf'],
+			['ownKeys'],
+			['getOwnPropertyDescriptor', 'label'],
+			['get', 'label'],
+			['getOwnPropertyDescriptor', 'concurrency'],
+			['get', 'concurrency'],
+			['getOwnPropertyDescriptor', 'size'],
+		])
+	})
+
+	it('passes a read fault carrying the exact value a proxy get trap throws', () => {
+		const faults = createRecorder<[fault: door.OptionFault]>()
+
+		expect(() =>
+			door.resolveOptionFields(
+				new Proxy(
+					{ size: 2 },
+					{
+						get() {
+							throw OPTION_READ_FAILURE
+						},
+					},
+				),
+				LIMITED_OPTION_FIELDS,
+				{
+					refuse: (fault) => {
+						faults.handler(fault)
+						return door.optionFaultToError(fault, 'openPool')
+					},
+				},
+			),
+		).toThrow('openPool: size could not be read')
+		expect(faults.calls).toStrictEqual([
+			[{ reason: 'read', path: ['size'], key: 'size', cause: OPTION_READ_FAILURE }],
+		])
+		expect(faults.calls[0]?.[0].cause).toBe(OPTION_READ_FAILURE)
+	})
+
+	it('passes a container read fault carrying the exact value a proxy ownKeys trap throws', () => {
+		const faults = createRecorder<[fault: door.OptionFault]>()
+
+		expect(() =>
+			door.resolveOptionFields(
+				new Proxy(
+					{ size: 2 },
+					{
+						ownKeys() {
+							throw OPTION_READ_FAILURE
+						},
+					},
+				),
+				LIMITED_OPTION_FIELDS,
+				{
+					refuse: (fault) => {
+						faults.handler(fault)
+						return door.optionFaultToError(fault, 'openPool')
+					},
+				},
+			),
+		).toThrow('openPool: options could not be read')
+		expect(faults.calls[0]?.[0].cause).toBe(OPTION_READ_FAILURE)
+		expect(faults.calls).toStrictEqual([[{ reason: 'read', path: [], cause: OPTION_READ_FAILURE }]])
+	})
+
+	it('keeps key order and fault paths while Array.prototype[Symbol.iterator] lies', () => {
+		const outcomes = replaceIntrinsic(
+			Array.prototype,
+			Symbol.iterator,
+			function* () {
+				yield 'INJECTED'
+			},
+			() => ({
+				resolved: door.attempt(() =>
+					door.resolveOptionFields({ id: 'runner-1', retry: { delay: 5 } }, FULL_OPTION_FIELDS),
+				),
+				refused: door.attempt(() =>
+					door.resolveOptionFields(
+						{ name: 'sync', retry: { attempts: 'x' } },
+						GROUPED_OPTION_FIELDS,
+					),
+				),
+			}),
+		)
+
+		expect(outcomes.resolved).toStrictEqual({
+			success: true,
+			value: {
+				id: 'runner-1',
+				concurrency: 4,
+				retries: 0,
+				cache: new Map(),
+				retry: { attempts: 3, delay: 5 },
+			},
+		})
+		expect(Object.keys(Object(outcomes.resolved.success && outcomes.resolved.value))).toEqual([
+			'id',
+			'concurrency',
+			'retries',
+			'cache',
+			'retry',
+		])
+		expect(outcomes.refused).toMatchObject({
+			success: false,
+			error: {
+				message: 'resolveOptions: retry.attempts must be a valid option',
+				context: { path: ['retry', 'attempts'] },
+			},
+		})
+	})
+
+	it('keeps every declared field while the native array iterator next lies', () => {
+		const outcome = replaceIntrinsic(
+			Object.getPrototypeOf([].values()),
+			'next',
+			() => ({ done: true, value: undefined }),
+			() => door.attempt(() => door.resolveOptionFields(undefined, RUNNER_OPTION_FIELDS)),
+		)
+
+		expect(outcome).toStrictEqual({
+			success: true,
+			value: { concurrency: 4, retries: 0, cache: new Map(), retry: { attempts: 3 } },
+		})
+	})
+
+	it('still raises a later field fault while Object.prototype answers a descriptor get field', () => {
+		const outcome = pollutePrototype(
+			Object.prototype,
+			'get',
+			() => undefined,
+			() =>
+				door.attempt(() =>
+					door.resolveOptionFields(
+						undefined,
+						{
+							size: door.defaultOption(door.isInteger, 8),
+							port: door.requiredOption(door.isInteger),
+						},
+						{ refuse: (fault) => new Error(`refused ${fault.reason}`) },
+					),
+				),
+		)
+
+		expect(outcome).toMatchObject({ success: false, error: { message: 'refused missing' } })
+	})
+
+	it('never runs an Object.prototype accessor named for a declared field', () => {
+		const reads = createRecorder<[key: string]>()
+
+		const outcomes = pollutePrototype(
+			Object.prototype,
+			'label',
+			() => {
+				reads.handler('label')
+				return 'polluted'
+			},
+			() =>
+				pollutePrototype(
+					Object.prototype,
+					'attempts',
+					() => {
+						reads.handler('attempts')
+						return 99
+					},
+					() => ({
+						supplied: door.resolveOptionFields({ concurrency: 2, retry: {} }, RUNNER_OPTION_FIELDS),
+						absent: door.resolveOptionFields(undefined, RUNNER_OPTION_FIELDS),
+					}),
+				),
+		)
+
+		expect(reads.calls).toEqual([])
+		expect(Object.hasOwn(outcomes.supplied, 'label')).toBe(false)
+		expect(outcomes.supplied.retry).toStrictEqual({ attempts: 3 })
+		expect(Object.hasOwn(outcomes.absent, 'label')).toBe(false)
+		expect(outcomes.absent.retry).toStrictEqual({ attempts: 3 })
+	})
+
+	it('resolves a group nested to GUARD_DEPTH_LIMIT and refuses one level more at its path', () => {
+		const deepest = Array.from({ length: door.GUARD_DEPTH_LIMIT }).reduce<door.OptionField>(
+			(child) => door.groupOption({ child }),
+			door.defaultOption(door.isInteger, 1),
+		)
+		const expected = Array.from({ length: door.GUARD_DEPTH_LIMIT }).reduce<unknown>(
+			(child) => ({ child }),
+			1,
+		)
+
+		const resolved = door.resolveOptionFields(undefined, { root: deepest })
+		const error = captureContractError(() =>
+			door.resolveOptionFields(undefined, { root: door.groupOption({ overflow: deepest }) }),
+		)
+
+		expect(resolved).toStrictEqual({ root: expected })
+		expect(error.code).toBe('expansion')
+		expect(error.context?.path).toEqual([
+			'root',
+			'overflow',
+			...Array.from({ length: door.GUARD_DEPTH_LIMIT - 1 }, () => 'child'),
+		])
+		expect(error.message).toMatch(/exceeded depth limit 512$/u)
+	})
+})

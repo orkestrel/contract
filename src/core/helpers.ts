@@ -5136,6 +5136,8 @@ export function resolveOptionFields<TFields extends OptionFieldMap>(
 		options !== undefined && INTRINSICS.own(options, 'path') ? options.path : undefined
 	const basePath: readonly string[] =
 		rawPath === undefined ? [] : isString(rawPath) ? [rawPath] : rawPath
+	// Only a caller's path can hold a hole, so a built path's child waits for a fault or a group.
+	const builtPath = rawPath === undefined || isString(rawPath)
 	const refuse: OptionRefusalHandler | undefined =
 		options !== undefined && INTRINSICS.own(options, 'refuse') ? options.refuse : undefined
 	if (!isRecord(fields)) {
@@ -5175,17 +5177,14 @@ export function resolveOptionFields<TFields extends OptionFieldMap>(
 			throw optionFaultToError(fault, door)
 		}
 		const ownKeys = inspection.value
-		for (const index of iterateIndices(() => ownKeys.length)) {
+		for (let index = 0; index < ownKeys.length; index++) {
 			const rawKey = ownKeys[index]
 			if (rawKey === undefined) continue
-			if (
-				isString(rawKey) &&
-				INTRINSICS.reflect.apply(INTRINSICS.some, fieldKeys, [
-					(declared: string) => declared === rawKey,
-				])
-			) {
-				continue
+			let declared = false
+			for (let position = 0; !declared && position < fieldKeys.length; position++) {
+				if (fieldKeys[position] === rawKey) declared = true
 			}
+			if (declared) continue
 			const keyText = isString(rawKey) ? rawKey : preview(rawKey)
 			const fault: OptionFault = {
 				reason: 'unknown',
@@ -5196,7 +5195,7 @@ export function resolveOptionFields<TFields extends OptionFieldMap>(
 			if (refuse !== undefined) throw refuse(fault)
 			throw optionFaultToError(fault, door)
 		}
-		for (const index of iterateIndices(() => fieldKeys.length)) {
+		for (let index = 0; index < fieldKeys.length; index++) {
 			const key = fieldKeys[index]
 			if (key === undefined) continue
 			const readOutcome = attempt(() =>
@@ -5220,89 +5219,77 @@ export function resolveOptionFields<TFields extends OptionFieldMap>(
 			})
 		}
 	}
-	const observedEntries = INTRINSICS.from(
-		iterateIndices(() => fieldKeys.length),
-		(index): readonly [string, unknown] | undefined => {
-			const key = fieldKeys[index]
-			if (key === undefined) return undefined
-			const field: OptionField | undefined = fields[key]
-			if (field === undefined) return undefined
-			const childPath = buildChildPath(basePath, key)
-			const raw = source === undefined ? undefined : INTRINSICS.reflect.read(rawValues, key)
-			const fieldNormalize = INTRINSICS.own(field, 'normalize') ? field.normalize : undefined
-			if (field.category === 'group') {
-				if (field.optional && raw === undefined) return undefined
-				const resolvedGroup = resolveOptionFields(
-					raw,
-					field.fields,
-					{
-						door,
-						path: childPath,
-						...(refuse === undefined ? {} : { refuse }),
-					},
-					depth + 1,
-				)
-				const normalizedGroup =
-					fieldNormalize === undefined
-						? resolvedGroup
-						: INTRINSICS.reflect.apply(fieldNormalize, undefined, [resolvedGroup])
-				return [key, normalizedGroup]
-			}
-			const fieldLimit = INTRINSICS.own(field, 'limit') ? field.limit : undefined
-			if (field.category === 'optional' && raw === undefined) return undefined
-			if (field.category === 'required' && raw === undefined) {
-				const fault: OptionFault = {
-					reason: 'missing',
-					path: childPath,
-					key,
-					...(fieldLimit === undefined ? {} : { limit: fieldLimit }),
-				}
-				if (refuse !== undefined) throw refuse(fault)
-				throw optionFaultToError(fault, door)
-			}
-			const candidate =
-				raw !== undefined
-					? raw
-					: field.category === 'default'
-						? field.fallback
-						: field.category === 'lazy'
-							? INTRINSICS.reflect.apply(field.create, undefined, [])
-							: undefined
-			if (!holds(() => INTRINSICS.reflect.apply(field.guard, undefined, [candidate]) === true)) {
-				const fault: OptionFault = {
-					reason: 'invalid',
-					path: childPath,
-					key,
-					...(fieldLimit === undefined ? {} : { limit: fieldLimit }),
-					received: candidate,
-				}
-				if (refuse !== undefined) throw refuse(fault)
-				throw optionFaultToError(fault, door)
-			}
-			const normalized =
+	const descriptors: Record<string, PropertyDescriptor> = INTRINSICS.create(null)
+	for (let index = 0; index < fieldKeys.length; index++) {
+		const key = fieldKeys[index]
+		if (key === undefined) continue
+		const field: OptionField | undefined = fields[key]
+		if (field === undefined) continue
+		const childPath = builtPath ? undefined : buildChildPath(basePath, key)
+		const raw = source === undefined ? undefined : INTRINSICS.reflect.read(rawValues, key)
+		const fieldNormalize = INTRINSICS.own(field, 'normalize') ? field.normalize : undefined
+		if (field.category === 'group') {
+			if (field.optional && raw === undefined) continue
+			const resolvedGroup = resolveOptionFields(
+				raw,
+				field.fields,
+				{
+					door,
+					path: childPath ?? buildChildPath(basePath, key),
+					...(refuse === undefined ? {} : { refuse }),
+				},
+				depth + 1,
+			)
+			const normalizedGroup =
 				fieldNormalize === undefined
-					? candidate
-					: INTRINSICS.reflect.apply(fieldNormalize, undefined, [candidate])
-			return [key, normalized]
-		},
-	)
-	const pairs = INTRINSICS.reflect.apply(INTRINSICS.select, readIndexView(observedEntries), [
-		(entry: unknown) => entry !== undefined,
-	])
-	const descriptors = INTRINSICS.reflect.apply(INTRINSICS.project, readIndexView(pairs), [
-		(pair: readonly [string, unknown]) => [
-			pair[0],
-			{ value: pair[1], enumerable: true, configurable: true, writable: true },
-		],
-	])
-	const snapshot: ResolvedOptionMap<TFields> = INTRINSICS.create(
-		INTRINSICS.base,
-		INTRINSICS.record<PropertyDescriptor>({
-			[Symbol.iterator]: INTRINSICS.reflect.apply(INTRINSICS.bind, INTRINSICS.iterator, [
-				descriptors,
-			]),
-		}),
-	)
+					? resolvedGroup
+					: INTRINSICS.reflect.apply(fieldNormalize, undefined, [resolvedGroup])
+			descriptors[key] = {
+				value: normalizedGroup,
+				enumerable: true,
+				configurable: true,
+				writable: true,
+			}
+			continue
+		}
+		const fieldLimit = INTRINSICS.own(field, 'limit') ? field.limit : undefined
+		if (field.category === 'optional' && raw === undefined) continue
+		if (field.category === 'required' && raw === undefined) {
+			const fault: OptionFault = {
+				reason: 'missing',
+				path: childPath ?? buildChildPath(basePath, key),
+				key,
+				...(fieldLimit === undefined ? {} : { limit: fieldLimit }),
+			}
+			if (refuse !== undefined) throw refuse(fault)
+			throw optionFaultToError(fault, door)
+		}
+		const candidate =
+			raw !== undefined
+				? raw
+				: field.category === 'default'
+					? field.fallback
+					: field.category === 'lazy'
+						? INTRINSICS.reflect.apply(field.create, undefined, [])
+						: undefined
+		if (!holds(() => INTRINSICS.reflect.apply(field.guard, undefined, [candidate]) === true)) {
+			const fault: OptionFault = {
+				reason: 'invalid',
+				path: childPath ?? buildChildPath(basePath, key),
+				key,
+				...(fieldLimit === undefined ? {} : { limit: fieldLimit }),
+				received: candidate,
+			}
+			if (refuse !== undefined) throw refuse(fault)
+			throw optionFaultToError(fault, door)
+		}
+		const normalized =
+			fieldNormalize === undefined
+				? candidate
+				: INTRINSICS.reflect.apply(fieldNormalize, undefined, [candidate])
+		descriptors[key] = { value: normalized, enumerable: true, configurable: true, writable: true }
+	}
+	const snapshot: ResolvedOptionMap<TFields> = INTRINSICS.create(INTRINSICS.base, descriptors)
 	INTRINSICS.freeze(snapshot)
 	return snapshot
 }
