@@ -7490,7 +7490,7 @@ describe('resolveOptionFields', () => {
 			source: { label: 'nightly' },
 			fields: LIMITED_OPTION_FIELDS,
 			fault: { reason: 'missing', path: ['size'], key: 'size', limit: 'an integer' },
-			message: 'openPool: missing required option size',
+			message: 'openPool: missing required option size; expected an integer',
 		},
 		{
 			reason: 'invalid',
