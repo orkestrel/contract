@@ -1,8 +1,10 @@
 import type { AuditFault, ContractShape, JSONRecord, JSONSchema, StringShape } from '@src/core'
 import {
+	arrayOf,
 	attempt,
 	cloneJSONRecord,
 	cloneJSONValue,
+	cloneJSONValueAs,
 	cloneSchema,
 	cloneShape,
 	compileSchema,
@@ -10,10 +12,12 @@ import {
 	dateShape,
 	describeFaults,
 	isRecord,
+	isString,
 	literalShape,
 	objectShape,
 	ownShape,
 	PREVIEW_LIMIT,
+	recordOf,
 	SchemaCloner,
 	ShapeCloner,
 	stringShape,
@@ -29,6 +33,7 @@ import {
 	throwReplacement,
 } from '../../setup.js'
 import { createForeignRecord } from '../../setupServer.js'
+import { createRecorder } from '@orkestrel/test'
 import { describe, expect, it } from 'vitest'
 
 describe('cloneJSONValue', () => {
@@ -838,6 +843,107 @@ describe('cloneJSONValue', () => {
 				return [refusal, refusal]
 			}),
 		)
+	})
+})
+
+describe('cloneJSONValueAs', () => {
+	it('returns a deeply frozen snapshot distinct from the source', () => {
+		const source = { host: 'localhost', tags: ['primary'] }
+		const settings = cloneJSONValueAs(source, recordOf({ host: isString, tags: arrayOf(isString) }))
+		source.tags.push('added')
+
+		expect(settings).not.toBe(source)
+		expect(settings.tags).not.toBe(source.tags)
+		expect(settings).toEqual({ host: 'localhost', tags: ['primary'] })
+		expect(Object.getPrototypeOf(settings)).toBeNull()
+		expect(Object.isFrozen(settings)).toBe(true)
+		expect(Object.isFrozen(settings.tags)).toBe(true)
+	})
+
+	it('refuses a clone the guard rejects with a cause-free clone error at the root', () => {
+		const error = captureContractError(() =>
+			cloneJSONValueAs({ host: 8080 }, recordOf({ host: isString })),
+		)
+
+		expect(error.code).toBe('clone')
+		expect(error.message).toBe('cloneJSONValueAs: cloned value does not satisfy the guard')
+		expect(error.context).toEqual({ shape: 'json', path: [], received: 'object' })
+		expect(Object.hasOwn(error, 'cause')).toBe(false)
+	})
+
+	it('republishes a throwing guard with the exact thrown value as cause', () => {
+		const thrown = new Error('guard failed')
+		const error = captureContractError(() =>
+			cloneJSONValueAs({ host: 'localhost' }, (_value: unknown): _value is string => {
+				throw thrown
+			}),
+		)
+		const refusal = new ContractError('guard refused', { code: 'bound' })
+		const passed = captureContractError(() =>
+			cloneJSONValueAs({ host: 'localhost' }, (_value: unknown): _value is string => {
+				throw refusal
+			}),
+		)
+
+		expect(error.message).toBe('cloneJSONValueAs: a host operation this door depends on failed')
+		expect(error.cause).toBe(thrown)
+		expect(passed).toBe(refusal)
+	})
+
+	it('passes the guard the frozen clone rather than the source', () => {
+		const source = { host: 'localhost' }
+		const isHost = recordOf({ host: isString })
+		const reads = createRecorder<readonly [unknown]>()
+		const settings = cloneJSONValueAs(
+			source,
+			(value: unknown): value is { readonly host: string } => {
+				reads.handler(value)
+				return isHost(value)
+			},
+		)
+
+		expect(reads.calls).toHaveLength(1)
+		expect(reads.calls[0]?.[0]).toBe(settings)
+		expect(reads.calls[0]?.[0]).not.toBe(source)
+		expect(Object.isFrozen(reads.calls[0]?.[0])).toBe(true)
+	})
+
+	it('reads the source as many times as one clone does', () => {
+		const observations = new ObservationCounter()
+		const source = new Proxy(
+			{ host: 'localhost' },
+			{
+				ownKeys(target) {
+					observations.increment()
+					return Reflect.ownKeys(target)
+				},
+			},
+		)
+		cloneJSONValue(source)
+		const single = observations.value
+		observations.clear()
+		cloneJSONValueAs(source, recordOf({ host: isString }))
+
+		expect(single).toBeGreaterThan(0)
+		expect(observations.value).toBe(single)
+	})
+
+	it('refuses a non-JSON source with the located clone refusal before the guard runs', () => {
+		const isHost = recordOf({ host: isString })
+		const reads = createRecorder<readonly [unknown]>()
+		const error = captureContractError(() =>
+			cloneJSONValueAs({ host: Math.max }, (value: unknown): value is { readonly host: string } => {
+				reads.handler(value)
+				return isHost(value)
+			}),
+		)
+
+		expect({ code: error.code, message: error.message, context: error.context }).toEqual({
+			code: 'clone',
+			message: 'cloneJSONValue: property is not JSON data at host',
+			context: { shape: 'json', path: ['host'], received: 'function' },
+		})
+		expect(reads.calls).toEqual([])
 	})
 })
 

@@ -1,4 +1,11 @@
-import type { ContractShape, JSONRecord, JSONSchema, JSONValue, StringShape } from './types.js'
+import type {
+	ContractShape,
+	Guard,
+	JSONRecord,
+	JSONSchema,
+	JSONValue,
+	StringShape,
+} from './types.js'
 import { CLONE_NODE_LIMIT, INTRINSICS } from './constants.js'
 import { ContractError, isContractError } from './errors.js'
 import { attempt, contain, holds, isFailure, isSuccess, preview } from './helpers.js'
@@ -44,6 +51,44 @@ export function cloneJSONValue(value: unknown): JSONValue {
 	return contain(() => {
 		return new JSONCloner(value).clone()
 	}, 'cloneJSONValue')
+}
+
+/**
+ * Deep-clones exact JSON data into an owned frozen snapshot the guard accepts.
+ *
+ * @remarks
+ * Reads the source one time through {@link cloneJSONValue}, then passes the
+ * owned clone, never the source, to the guard, so the guard's predicate type
+ * narrows the returned snapshot.
+ *
+ * @param value - The unknown value to validate and snapshot
+ * @param guard - The guard the cloned value must satisfy
+ * @returns The primitive unchanged, or a deeply cloned and frozen JSON graph, typed as the
+ * guard's target
+ * @throws {ContractError} Thrown when the value is not exact acyclic JSON data, as the refusal
+ * {@link cloneJSONValue} raises; when the guard returns false, with code `clone`, the empty
+ * `path`, and no `cause`; when the guard throws a {@link ContractError}, as that error unchanged;
+ * or when the guard throws any other value, with code `structure` and that value as `cause`
+ *
+ * @example
+ * ```ts
+ * const isSettings = recordOf({ host: isString, tags: arrayOf(isString) })
+ * const settings = cloneJSONValueAs({ host: 'localhost', tags: ['primary'] }, isSettings)
+ * settings.host // 'localhost'
+ * Object.isFrozen(settings.tags) // true
+ * ```
+ */
+export function cloneJSONValueAs<T>(value: unknown, guard: Guard<T>): T {
+	return contain(() => {
+		const clone = cloneJSONValue(value)
+		if (!guard(clone)) {
+			throw new ContractError('cloneJSONValueAs: cloned value does not satisfy the guard', {
+				code: 'clone',
+				context: { shape: 'json', path: [], received: preview(clone) },
+			})
+		}
+		return clone
+	}, 'cloneJSONValueAs')
 }
 
 /**

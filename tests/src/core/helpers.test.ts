@@ -7251,6 +7251,23 @@ describe('constructor option resolution', () => {
 		)
 	})
 
+	it('appends the expected shape to a missing option message from an own limit only', () => {
+		const err = door.optionFaultToError({ reason: 'missing', path: ['port'], limit: 'an integer' })
+		expect(err.message).toBe('resolveOptions: missing required option port; expected an integer')
+		expect(err.context).toEqual({ path: ['port'], limit: 'an integer' })
+		expect(() =>
+			door.resolveOptions(
+				{},
+				{ size: door.requiredOption(door.isInteger, { limit: 'an integer' }) },
+			),
+		).toThrow(/^resolveOptions: missing required option size; expected an integer$/u)
+		pollutePrototypeData('limit', 'polluted limit', () => {
+			expect(door.optionFaultToError({ reason: 'missing', path: ['port'] }).message).toBe(
+				'resolveOptions: missing required option port',
+			)
+		})
+	})
+
 	it('strips undefined values in pickDefined while checking record brand before reading keys', () => {
 		const empty = door.pickDefined(undefined)
 		expect(empty).toEqual({})

@@ -4791,7 +4791,8 @@ export function optionFaultToError(fault: OptionFault, door = 'resolveOptions'):
 		})
 	}
 	if (fault.reason === 'missing') {
-		return new ContractError(`${door}: missing required option ${label}`, {
+		const expectedText = faultLimit === undefined ? '' : `; expected ${faultLimit}`
+		return new ContractError(`${door}: missing required option ${label}${expectedText}`, {
 			code: 'structure',
 			context: {
 				path: fault.path,
