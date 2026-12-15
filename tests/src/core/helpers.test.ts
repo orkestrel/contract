@@ -845,6 +845,7 @@ import {
 	createThrowingPrototype,
 	createThrowingGetter,
 	denyRecognition,
+	DESCRIPTOR_POLLUTION_ROWS,
 	faultsToConstraints,
 	ForgedBrandDeclaration,
 	NullBaseDeclaration,
@@ -7941,5 +7942,58 @@ describe('resolveOptionFields', () => {
 			...Array.from({ length: door.GUARD_DEPTH_LIMIT - 1 }, () => 'child'),
 		])
 		expect(error.message).toMatch(/exceeded depth limit 512$/u)
+	})
+
+	it('isolates property descriptors from Object.prototype descriptor pollution', () => {
+		const readings = [undefined, ...DESCRIPTOR_POLLUTION_ROWS].map((row) => {
+			const target =
+				row === undefined
+					? {
+							supplied: door.resolveOptionFields(
+								{ concurrency: 2, retry: {} },
+								RUNNER_OPTION_FIELDS,
+							),
+							absent: door.resolveOptionFields(undefined, RUNNER_OPTION_FIELDS),
+							options: door.resolveOptions({ retries: 1 }, RUNNER_OPTION_FIELDS, {
+								compute: (resolved) => ({ doubleRetries: resolved.retries * 2 }),
+							}),
+							picked: door.pickDefined({ concurrency: 2, ignored: undefined }),
+						}
+					: pollutePrototype(
+							Object.prototype,
+							row.key,
+							() => row.value,
+							() => ({
+								supplied: door.resolveOptionFields(
+									{ concurrency: 2, retry: {} },
+									RUNNER_OPTION_FIELDS,
+								),
+								absent: door.resolveOptionFields(undefined, RUNNER_OPTION_FIELDS),
+								options: door.resolveOptions({ retries: 1 }, RUNNER_OPTION_FIELDS, {
+									compute: (resolved) => ({ doubleRetries: resolved.retries * 2 }),
+								}),
+								picked: door.pickDefined({ concurrency: 2, ignored: undefined }),
+							}),
+						)
+			return {
+				row: row?.key ?? 'none',
+				concurrency: target.supplied.concurrency,
+				retry: target.supplied.retry,
+				absent: target.absent.concurrency,
+				doubleRetries: target.options.doubleRetries,
+				picked: target.picked,
+			}
+		})
+
+		expect(readings).toEqual(
+			[undefined, ...DESCRIPTOR_POLLUTION_ROWS].map((row) => ({
+				row: row?.key ?? 'none',
+				concurrency: 2,
+				retry: { attempts: 3 },
+				absent: 4,
+				doubleRetries: 2,
+				picked: { concurrency: 2 },
+			})),
+		)
 	})
 })

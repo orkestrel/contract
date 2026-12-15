@@ -5212,12 +5212,14 @@ export function resolveOptionFields<TFields extends OptionFieldMap>(
 				if (refuse !== undefined) throw refuse(fault)
 				throw optionFaultToError(fault, door)
 			}
-			INTRINSICS.reflect.define(rawValues, key, {
+			const rawDescriptor = {
+				__proto__: null,
 				value: readOutcome.value,
 				enumerable: true,
 				configurable: true,
 				writable: true,
-			})
+			}
+			INTRINSICS.reflect.define(rawValues, key, rawDescriptor)
 		}
 	}
 	const descriptors: Record<string, PropertyDescriptor> = INTRINSICS.create(null)
@@ -5245,12 +5247,14 @@ export function resolveOptionFields<TFields extends OptionFieldMap>(
 				fieldNormalize === undefined
 					? resolvedGroup
 					: INTRINSICS.reflect.apply(fieldNormalize, undefined, [resolvedGroup])
-			descriptors[key] = {
+			const groupDescriptor = {
+				__proto__: null,
 				value: normalizedGroup,
 				enumerable: true,
 				configurable: true,
 				writable: true,
 			}
+			descriptors[key] = groupDescriptor
 			continue
 		}
 		const fieldLimit = INTRINSICS.own(field, 'limit') ? field.limit : undefined
@@ -5288,7 +5292,14 @@ export function resolveOptionFields<TFields extends OptionFieldMap>(
 			fieldNormalize === undefined
 				? candidate
 				: INTRINSICS.reflect.apply(fieldNormalize, undefined, [candidate])
-		descriptors[key] = { value: normalized, enumerable: true, configurable: true, writable: true }
+		const fieldDescriptor = {
+			__proto__: null,
+			value: normalized,
+			enumerable: true,
+			configurable: true,
+			writable: true,
+		}
+		descriptors[key] = fieldDescriptor
 	}
 	const snapshot: ResolvedOptionMap<TFields> = INTRINSICS.create(INTRINSICS.base, descriptors)
 	INTRINSICS.freeze(snapshot)
@@ -5363,6 +5374,7 @@ export function resolveOptions<
 			(key: string) => [
 				key,
 				{
+					__proto__: null,
 					value: INTRINSICS.reflect.read(resolved, key),
 					enumerable: true,
 					configurable: true,
@@ -5378,6 +5390,7 @@ export function resolveOptions<
 					(key: string) => [
 						key,
 						{
+							__proto__: null,
 							value: INTRINSICS.reflect.read(computed, key),
 							enumerable: true,
 							configurable: true,
@@ -5452,7 +5465,7 @@ export function pickDefined<T extends object>(source: T | undefined): DefinedPic
 			const descriptors = INTRINSICS.reflect.apply(INTRINSICS.project, readIndexView(pairs), [
 				(pair: readonly [string, unknown]) => [
 					pair[0],
-					{ value: pair[1], enumerable: true, configurable: true, writable: true },
+					{ __proto__: null, value: pair[1], enumerable: true, configurable: true, writable: true },
 				],
 			])
 			const snapshot: DefinedPick<T> = INTRINSICS.create(

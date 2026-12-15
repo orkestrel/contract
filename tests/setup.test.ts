@@ -187,6 +187,7 @@ import {
 	pollutePrototype,
 	pollutePrototypeData,
 	ProxiedBrandDeclaration,
+	PUBLIC_DOOR_EXEMPTIONS,
 	publicDoors,
 	ReachableVocabulary,
 	readCategory,
@@ -701,6 +702,36 @@ describe('published value fidelity', () => {
 		expect(first.filter((door) => door.refusal === 'raw').map((door) => door.label)).toEqual([
 			'matchesRecordBrand',
 		])
+	})
+
+	it('covers every non-class function export of @src/core in publicDoors or PUBLIC_DOOR_EXEMPTIONS', () => {
+		const doors = publicDoors()
+		const covered = new Set(
+			doors.map((door) => {
+				const slash = door.label.indexOf('/')
+				const dot = door.label.indexOf('.')
+				const cut =
+					slash >= 0 && dot >= 0 ? Math.min(slash, dot) : slash >= 0 ? slash : dot >= 0 ? dot : -1
+				return cut >= 0 ? door.label.slice(0, cut) : door.label
+			}),
+		)
+		const exportedFunctions = Object.entries(core)
+			.filter(
+				([, value]) =>
+					typeof value === 'function' && !/^class\s/.test(Function.prototype.toString.call(value)),
+			)
+			.map(([name]) => name)
+
+		const uncovered = exportedFunctions.filter(
+			(name) => !covered.has(name) && !Object.hasOwn(PUBLIC_DOOR_EXEMPTIONS, name),
+		)
+		const exportedSet = new Set(exportedFunctions)
+		const staleExemptions = Object.keys(PUBLIC_DOOR_EXEMPTIONS).filter(
+			(name) => !exportedSet.has(name) || covered.has(name),
+		)
+
+		expect(uncovered).toEqual([])
+		expect(staleExemptions).toEqual([])
 	})
 })
 
