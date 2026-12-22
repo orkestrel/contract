@@ -812,7 +812,7 @@ export class ContractCompiler<
 			readonly members: Map<unknown, number>
 			readonly expected: readonly LiteralValue[]
 		}> = INTRINSICS.reflect.apply(INTRINSICS.project, readIndexView(keys), [
-			(key: string) => ContractCompiler.#tableOf(key, arms),
+			(key: string) => this.#tableOf(key, arms),
 		])
 		const named = tables[0]
 		if (named === undefined) return undefined
@@ -835,7 +835,7 @@ export class ContractCompiler<
 	}
 
 	// One key's literals, each with the arm that alone holds it, or -1 when two arms do.
-	static #tableOf(
+	#tableOf(
 		key: string,
 		arms: readonly ObjectShape[],
 	): {
@@ -862,7 +862,7 @@ export class ContractCompiler<
 
 	// The union parser's own two steps, over the named arm alone. A value that arm accepts
 	// returns by identity, and a coercion must satisfy the arm's guard.
-	static #parseArm(
+	#parseArm(
 		arm: { readonly parse: Parser<unknown>; readonly guard: Guard<unknown> },
 		value: unknown,
 	): unknown {
@@ -1177,7 +1177,7 @@ export class ContractCompiler<
 		)
 	}
 
-	static #acceptShape(value: unknown): boolean {
+	#acceptShape(value: unknown): boolean {
 		return isSuccess(
 			attempt(() => {
 				const validator = new ShapeValidator(value)
@@ -1210,7 +1210,7 @@ export class ContractCompiler<
 			case 'undefined':
 				return isUndefined
 			case 'shape':
-				return (value): value is ContractShape => ContractCompiler.#acceptShape(value)
+				return (value): value is ContractShape => this.#acceptShape(value)
 			case 'literal':
 				// `literalOf` IS the package's literal match (SameValueZero over an owned
 				// `Set`); the array form takes a machine-generated vocabulary no spread
@@ -1476,7 +1476,7 @@ export class ContractCompiler<
 			case 'undefined':
 				return () => undefined
 			case 'shape':
-				return (value) => (ContractCompiler.#acceptShape(value) ? value : undefined)
+				return (value) => (this.#acceptShape(value) ? value : undefined)
 			// The literal parser trims a matching string but never numeric-coerces —
 			// `'42'` never parses to the literal `42`; only an exact (post-trim) match
 			// of one of the shape's `values` succeeds. This is an intended leniency,
@@ -1726,7 +1726,7 @@ export class ContractCompiler<
 					return (value) => {
 						const selected = discriminated?.select(value)
 						const arm = selected === undefined ? undefined : variants[selected]
-						if (arm !== undefined) return ContractCompiler.#parseArm(arm, value)
+						if (arm !== undefined) return this.#parseArm(arm, value)
 						// Indexed, not `filter`: an array prototype method decides how many
 						// variants matched, and a substitute answering a rigged list decides
 						// what this parser publishes.
@@ -1743,7 +1743,7 @@ export class ContractCompiler<
 				return (value) => {
 					const selected = discriminated?.select(value)
 					const arm = selected === undefined ? undefined : variants[selected]
-					if (arm !== undefined) return ContractCompiler.#parseArm(arm, value)
+					if (arm !== undefined) return this.#parseArm(arm, value)
 					// Identity pass first, so guard-valid input is never rejected by its
 					// parser (`.claude/rules/patterns.md` § Validation and contracts): a
 					// value already valid against ANY variant's guard is returned
@@ -1972,7 +1972,7 @@ export class ContractCompiler<
 						: [{ reason: 'type', path, expected: 'undefined', received: preview(value) }]
 			case 'shape':
 				return (value, path) =>
-					ContractCompiler.#acceptShape(value)
+					this.#acceptShape(value)
 						? []
 						: [{ reason: 'type', path, expected: 'shape', received: preview(value) }]
 			case 'literal': {
@@ -2455,7 +2455,7 @@ export class ContractCompiler<
 			}
 			case 'shape':
 				return (value, path) =>
-					ContractCompiler.#acceptShape(value)
+					this.#acceptShape(value)
 						? []
 						: [{ reason: 'type', path, expected: 'shape', received: preview(value) }]
 			case 'array': {
@@ -3133,7 +3133,7 @@ export class ContractCompiler<
 		const auditor = this.#buildAuditor()
 		const parser = this.#buildParser()
 		this.#planCaptures()
-		const root = ContractCompiler.#claim(
+		const root = this.#claim(
 			this.#exposeOwner(this.#captureAt(this.#node(0)), { guard, auditor, parser }),
 		)
 		this.#owner = root
@@ -3229,10 +3229,7 @@ export class ContractCompiler<
 		return (value: unknown): Result<unknown, ContractRefusal> => {
 			try {
 				const snapshot = new ValueCloner(value, options).clone()
-				return EvaluationScope.execute(
-					(owned: unknown) => ContractCompiler.#judge(judges, owned),
-					snapshot,
-				)
+				return EvaluationScope.execute((owned: unknown) => this.#judge(judges, owned), snapshot)
 			} catch (cause) {
 				return failure({ faults: [], cause })
 			}
@@ -3242,7 +3239,7 @@ export class ContractCompiler<
 	// The guard decides the verdict and the audit only explains a refusal, built as `admitValue`
 	// builds it. A held member read live can answer the audit differently, so an empty audit
 	// after a refused guard still refuses.
-	static #judge(
+	#judge(
 		judges: {
 			readonly guard: Guard<unknown>
 			readonly auditor: AuditorFunction
@@ -3270,8 +3267,8 @@ export class ContractCompiler<
 
 	// The other typed boundary, beside `#publish`: the generic call of `own` answers at its
 	// argument's static type, because the owned snapshot stands in for the argument.
-	static #claim(owner: (value: unknown) => Result<unknown, ContractRefusal>): OwnerFunction<unknown>
-	static #claim(owner: unknown): unknown {
+	#claim(owner: (value: unknown) => Result<unknown, ContractRefusal>): OwnerFunction<unknown>
+	#claim(owner: unknown): unknown {
 		return owner
 	}
 

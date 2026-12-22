@@ -254,6 +254,17 @@ function runNode(args: readonly string[], cwd: string): SpawnSyncReturns<string>
 	return spawnSync(process.execPath, [...args], { cwd, encoding: 'utf8', windowsHide: true })
 }
 
+// One consumer process whose modules compile through the named cache directory.
+function runCached(args: readonly string[], cwd: string, cache: string): SpawnSyncReturns<string> {
+	return spawnSync(process.execPath, [...args], {
+		cwd,
+		encoding: 'utf8',
+		env: { ...process.env, NODE_COMPILE_CACHE: cache },
+		timeout: 25_000,
+		windowsHide: true,
+	})
+}
+
 // Node's own condition matching, read in declaration order.
 function resolvePackageTarget(
 	entry: unknown,
@@ -888,6 +899,87 @@ for (const [index, source] of copies.entries()) {
 			expect(readOutput(result)).toBe('')
 			expect(result.status).toBe(0)
 		})
+
+		// The first child fills the compile cache and the following two load the module from it.
+		it(
+			'runs from the compile cache it filled [requires the registry]',
+			{ timeout: 90_000 },
+			(context) => {
+				const stage = requireStage(context)
+				const name = readManifestName(join(stage.installed, 'package.json'))
+				const cache = mkdtempSync(join(SCRATCH, 'compile-'))
+				const driver = join(stage.consumer, 'compiled.mjs')
+				writeFile(
+					driver,
+					`import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+const {
+	createContract,
+	integerShape,
+	literalShape,
+	objectShape,
+	oneOfShape,
+	seededRandom,
+	shapeShape,
+	stringShape,
+	unionShape,
+} = await import(process.argv[2])
+const count = createContract(integerShape())
+const arms = [
+	objectShape({ tag: literalShape(['text']), body: stringShape() }),
+	objectShape({ tag: literalShape(['count']), body: integerShape() }),
+]
+const any = createContract(unionShape(...arms))
+const one = createContract(oneOfShape(...arms))
+const held = createContract(objectShape({ shape: shapeShape() }))
+const owned = count.own(7)
+assert.equal(owned.success, true, 'count.own(7) refused')
+assert.equal(owned.value, 7, 'count.own(7) answered another value')
+const exact = { tag: 'count', body: 7 }
+assert.deepEqual(any.parse(exact), exact, 'any.parse changed a valid value')
+assert.deepEqual(one.parse(exact), exact, 'one.parse changed a valid value')
+assert.equal(any.parse({ tag: 'count', body: '7' })?.body, 7, 'any.parse did not coerce body')
+assert.equal(held.is({ shape: integerShape() }), true, 'held.is refused a shape')
+assert.equal(held.is({ shape: { category: 'absent' } }), false, 'held.is accepted a non-shape')
+const values = [
+	7,
+	'7',
+	{ tag: 'count', body: '7' },
+	{ tag: 'text', body: 7 },
+	{ shape: integerShape() },
+	{ shape: { category: 'absent' } },
+]
+const results = [count, any, one, held].map((contract) => ({
+	schema: contract.schema,
+	generated: contract.generate(seededRandom(1)),
+	values: values.map((value) => ({
+		is: contract.is(value),
+		parse: contract.parse(value),
+		audit: contract.audit(value),
+		explain: contract.explain(value),
+		own: contract.own(value),
+	})),
+}))
+process.stdout.write(createHash('sha256').update(JSON.stringify(results)).digest('hex'))
+`,
+				)
+				const first = runCached([driver, name], stage.consumer, cache)
+				const cached = readdirSync(cache, { recursive: true, withFileTypes: true }).filter(
+					(entry) => entry.isFile(),
+				)
+				const runs = [
+					first,
+					runCached([driver, name], stage.consumer, cache),
+					runCached([driver, name], stage.consumer, cache),
+				]
+				expect(
+					runs.map(({ status, signal, stderr }) => ({ status, signal, stderr })),
+				).toStrictEqual(runs.map(() => ({ status: 0, signal: null, stderr: '' })))
+				expect(new Set(runs.map(({ stdout }) => stdout)).size).toBe(1)
+				expect(first.stdout).toMatch(/^[0-9a-f]{64}$/u)
+				expect(cached.length).toBeGreaterThan(0)
+			},
+		)
 
 		it('packs one archive and installs it in isolation [requires the registry]', (context) => {
 			const stage = requireStage(context)
