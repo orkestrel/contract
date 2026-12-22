@@ -317,6 +317,23 @@ export const INTRINSICS = Object.freeze({
 	now: Date.now,
 })
 
+/**
+ * Lists the canonical text of each array index from `0` through `255`, frozen.
+ *
+ * @remarks
+ * {@link collectArrayEntries} compares a reflected own-key population against these texts
+ * instead of coercing each index per call. A reader bounds its index by the list's `length`
+ * and coerces past it, because a read past the end answers from `Array.prototype`.
+ *
+ * @example
+ * ```ts
+ * INDEX_TEXTS[7] // '7'
+ * ```
+ */
+export const INDEX_TEXTS: readonly string[] = Object.freeze(
+	Array.from({ length: 256 }, (_entry, index) => String(index)),
+)
+
 // JSON-related constants. Kept as plain frozen data so the shipped combinators
 // and parsers operate on them directly — there is deliberately no bespoke
 // JSON-Schema guard (`.claude/rules/patterns.md` § Validation and contracts — the

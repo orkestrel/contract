@@ -58,6 +58,7 @@ import {
 	FAULT_LIST_LIMIT,
 	FAULT_SCHEMA_LIMIT,
 	GUARD_DEPTH_LIMIT,
+	INDEX_TEXTS,
 	INFER_DEPTH_LIMIT,
 	INTRINSICS,
 	JSON_SCHEMA_TYPES,
@@ -1990,19 +1991,24 @@ export function collectArrayEntries<T>(value: readonly T[]): ArrayRead<T> {
 	// the prefix it shares with a canonical one before it walks.
 	let canonical = members.length === length + 1 && members[length] === 'length'
 	for (let index = 0; canonical && index < length; index++) {
-		canonical = members[index] === INTRINSICS.text(index)
+		// Bounded by the table's own length: a read past its end answers from `Array.prototype`.
+		canonical =
+			members[index] === (index < INDEX_TEXTS.length ? INDEX_TEXTS[index] : INTRINSICS.text(index))
 	}
 	if (canonical) {
-		// An array-like with no prototype reaches no iterator and no caller member, and
-		// hands the mapper each index once, in order.
+		// An array-like with no prototype reaches no iterator and no caller member. The copy
+		// gives every index an own slot before the loop writes one: a write into a hole of
+		// `new INTRINSICS.list(length)` dispatches to an index accessor on `Array.prototype`
+		// or `Object.prototype`, and a write to an own data slot consults no prototype.
 		const indices = { __proto__: null, length }
-		const packed = INTRINSICS.from(indices, (_entry: unknown, index: number) => {
+		const packed = INTRINSICS.from<T | undefined>(indices)
+		for (let index = 0; index < length; index++) {
 			const key = members[index]
 			if (key === undefined || !INTRINSICS.own(value, key)) {
 				throw new INTRINSICS.error('Array index views disagree')
 			}
-			return value[index]
-		})
+			packed[index] = value[index]
+		}
 		return { entries: packed, dense: true, exact: true }
 	}
 	const selected: ReadonlyArray<{ readonly index: number; readonly key: string }> =
@@ -5157,8 +5163,9 @@ export function resolveOptionFields<TFields extends OptionFieldMap>(
 		)
 	}
 	const fieldKeys: readonly string[] = INTRINSICS.keys(fields)
-	const rawValues: Record<string, unknown> = INTRINSICS.create(null)
-	if (source !== undefined) {
+	const rawValues: Record<string, unknown> | undefined =
+		source === undefined ? undefined : INTRINSICS.create(null)
+	if (rawValues !== undefined) {
 		if (!isObject(source)) {
 			const fault: OptionFault = { reason: 'record', path: basePath, received: source }
 			if (refuse !== undefined) throw refuse(fault)
@@ -5212,14 +5219,8 @@ export function resolveOptionFields<TFields extends OptionFieldMap>(
 				if (refuse !== undefined) throw refuse(fault)
 				throw optionFaultToError(fault, door)
 			}
-			const rawDescriptor = {
-				__proto__: null,
-				value: readOutcome.value,
-				enumerable: true,
-				configurable: true,
-				writable: true,
-			}
-			INTRINSICS.reflect.define(rawValues, key, rawDescriptor)
+			// The record has no prototype, so the write reaches no accessor, `__proto__` included.
+			rawValues[key] = readOutcome.value
 		}
 	}
 	const descriptors: Record<string, PropertyDescriptor> = INTRINSICS.create(null)
@@ -5229,7 +5230,7 @@ export function resolveOptionFields<TFields extends OptionFieldMap>(
 		const field: OptionField | undefined = fields[key]
 		if (field === undefined) continue
 		const childPath = builtPath ? undefined : buildChildPath(basePath, key)
-		const raw = source === undefined ? undefined : INTRINSICS.reflect.read(rawValues, key)
+		const raw = rawValues === undefined ? undefined : rawValues[key]
 		const fieldNormalize = INTRINSICS.own(field, 'normalize') ? field.normalize : undefined
 		if (field.category === 'group') {
 			if (field.optional && raw === undefined) continue

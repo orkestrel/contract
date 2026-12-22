@@ -30,6 +30,7 @@ import {
 } from './validators.js'
 import {
 	readIndexView,
+	collectArrayEntries,
 	collectMembers,
 	contain,
 	holds,
@@ -65,7 +66,7 @@ import {
  *
  * @remarks
  * Density is part of the contract, not an accident: the guard reads the array
- * through the shared reflected own-index lens {@link readArrayEntries}, which is
+ * through the shared reflected own-index lens {@link collectArrayEntries}, which is
  * what makes it immune to caller-defined iteration and what `parseArray` reads
  * too. A SPARSE array is therefore refused outright — `[1, , 3]` fails even when
  * the element guard accepts `undefined` — because a hole is an absent own
@@ -89,14 +90,15 @@ export function arrayOf(elementGuard: (value: unknown) => boolean): Guard<readon
 	return (value: unknown): value is readonly unknown[] =>
 		holds(() => {
 			if (!INTRINSICS.array(value)) return false
-			const entries = readArrayEntries(value)
-			if (isFailure(entries) || !entries.value.dense) return false
-			// The snapshot is this package's frozen dense copy, so the captured method reads
-			// every entry in order and reaches no caller member.
-			const refused: boolean = INTRINSICS.reflect.apply(INTRINSICS.some, entries.value.entries, [
-				(entry: unknown) => !elementGuard(entry),
-			])
-			return !refused
+			// The collector throws where the array cannot be read, and `holds` answers `false`.
+			const { entries, dense } = collectArrayEntries(value)
+			if (!dense) return false
+			// The entries are this call's own dense copy, which no guard holds, so an indexed
+			// read reaches no caller member.
+			for (let index = 0, count = entries.length; index < count; index++) {
+				if (!elementGuard(entries[index])) return false
+			}
+			return true
 		})
 }
 
@@ -126,21 +128,13 @@ export function tupleOf(
 ): Guard<readonly unknown[]> {
 	return (value: unknown): value is readonly unknown[] =>
 		holds(() => {
-			if (!isArray(value)) {
-				return false
-			}
-			const entries = readArrayEntries(value)
-			if (isFailure(entries) || !entries.value.dense) {
-				return false
-			}
-			if (entries.value.entries.length !== guards.length) {
-				return false
-			}
-			for (const index of iterateIndices(() => guards.length)) {
+			if (!INTRINSICS.array(value)) return false
+			// The collector throws where the array cannot be read, and `holds` answers `false`.
+			const { entries, dense } = collectArrayEntries(value)
+			if (!dense || entries.length !== guards.length) return false
+			for (let index = 0, count = guards.length; index < count; index++) {
 				const guard = guards[index]
-				if (guard === undefined || !guard(entries.value.entries[index])) {
-					return false
-				}
+				if (guard === undefined || !guard(entries[index])) return false
 			}
 			return true
 		})
@@ -476,16 +470,13 @@ export function recordOf<
 				for (let index = 0; index < declared.names.length; index++) {
 					const key = declared.names[index]
 					if (key === undefined) continue
-					const guard = declared.guards[key]
-					const present = INTRINSICS.own(value, key)
-					if (!matchesMember(declared.optional, key) && !present) {
+					// The optional vocabulary decides an absent key alone, so a present key skips it.
+					if (!INTRINSICS.own(value, key)) {
+						if (matchesMember(declared.optional, key)) continue
 						return false
 					}
-					if (present) {
-						if (guard === undefined || !guard(value[key])) {
-							return false
-						}
-					}
+					const guard = declared.guards[key]
+					if (guard === undefined || !guard(value[key])) return false
 				}
 
 				return true
@@ -887,13 +878,15 @@ export function unionOf(...guards: ReadonlyArray<(value: unknown) => boolean>): 
 	// Per-member containment, exactly as its declared twin `orOf`: one `holds`
 	// around the whole loop made a throwing member erase every later passing one,
 	// so `unionOf(a, b)` and `unionOf(b, a)` answered differently for one value.
-	// The rest list is this call's own array, so the captured method reads it in order
-	// and reaches no caller member.
-	return (value: unknown): value is unknown =>
-		INTRINSICS.reflect.apply(INTRINSICS.some, guards, [
-			(guard: ((value: unknown) => boolean) | undefined) =>
-				guard !== undefined && holds(() => guard(value)),
-		])
+	// The rest list is this call's own array, so an indexed read takes it in order and
+	// reaches no caller member.
+	return (value: unknown): value is unknown => {
+		for (let index = 0, count = guards.length; index < count; index++) {
+			const guard = guards[index]
+			if (guard !== undefined && holds(() => guard(value))) return true
+		}
+		return false
+	}
 }
 
 /**

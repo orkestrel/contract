@@ -2119,6 +2119,44 @@ describe('collectArrayEntries', () => {
 		})
 	})
 
+	it('reads a population longer than INDEX_TEXTS and walks one whose last key is not canonical', () => {
+		expect(door.INDEX_TEXTS).toEqual(Array.from({ length: 256 }, (_entry, index) => String(index)))
+		expect(Object.isFrozen(door.INDEX_TEXTS)).toBe(true)
+
+		const source = Array.from({ length: door.INDEX_TEXTS.length + 2 }, (_entry, index) => index)
+		const last = String(source.length - 1)
+		const strayed = new Proxy(source, {
+			ownKeys: (target) => Reflect.ownKeys(target).map((key) => (key === last ? 'note' : key)),
+		})
+
+		expect(collectArrayEntries(source)).toEqual({ entries: source, dense: true, exact: true })
+		const walked = collectArrayEntries(strayed)
+		expect(walked.dense).toBe(false)
+		expect(walked.exact).toBe(false)
+		expect(Object.hasOwn(walked.entries, last)).toBe(false)
+	})
+
+	it.each(['0', '256'])(
+		'copies a canonical population past an inherited accessor at index %s',
+		(key) => {
+			const reads = createRecorder<[key: string]>()
+			const source = Array.from({ length: door.INDEX_TEXTS.length + 2 }, (_entry, index) => index)
+			const read = pollutePrototype(
+				Object.prototype,
+				key,
+				() => {
+					reads.handler(key)
+					return 'polluted'
+				},
+				() => collectArrayEntries(source),
+			)
+
+			expect(reads.calls).toEqual([])
+			expect(read).toEqual({ entries: source, dense: true, exact: true })
+			expect(Object.hasOwn(read.entries, key)).toBe(true)
+		},
+	)
+
 	it('throws the exact reason an unreadable array raises', () => {
 		const reason = Object.freeze({ operation: 'keys' })
 		const hostile = new Proxy([], {
