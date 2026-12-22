@@ -7403,6 +7403,168 @@ const PROXY_OPTION_FIELDS = {
 const OPTION_READ_FAILURE = new Error('unreadable option')
 const OPTION_SYMBOL_KEY = Symbol('extra')
 
+describe('pickDefined', () => {
+	it.each([
+		{
+			load: 'feed row',
+			source: { prompt: 'p', completion: 'c', text: undefined, source: 's', group: undefined },
+			keys: ['prompt', 'completion', 'source'],
+			values: ['p', 'c', 's'],
+		},
+		{
+			load: 'index-named',
+			source: { b: 1, 10: 2, a: 3, 2: 4 },
+			keys: ['2', '10', 'b', 'a'],
+			values: [4, 2, 1, 3],
+		},
+	])('copies the $load load into a frozen plain record in own-key order', (row) => {
+		const picked = door.pickDefined(row.source)
+
+		expect(Object.keys(picked)).toEqual(row.keys)
+		expect(Object.values(picked)).toEqual(row.values)
+		expect(Object.getPrototypeOf(picked)).toBe(Object.prototype)
+		expect(Object.isFrozen(picked)).toBe(true)
+	})
+
+	it('keeps a key Object.prototype owns as an own data key of a plain record', () => {
+		const picked: unknown = door.pickDefined({
+			['__proto__']: OPTION_READ_FAILURE,
+			toString: 1,
+			constructor: undefined,
+			size: 2,
+		})
+
+		expect(Object.keys(Object(picked))).toEqual(['__proto__', 'toString', 'size'])
+		expect(Object.values(Object(picked))).toEqual([OPTION_READ_FAILURE, 1, 2])
+		expect(Object.getPrototypeOf(picked)).toBe(Object.prototype)
+		expect(Object.isFrozen(picked)).toBe(true)
+	})
+
+	it('inspects a proxy source once per own key after one own-key read', () => {
+		const traps = createRecorder<[trap: string, key?: PropertyKey]>()
+
+		const picked = door.pickDefined(
+			new Proxy(
+				{ label: 'nightly', dropped: undefined },
+				{
+					getPrototypeOf(target) {
+						traps.handler('getPrototypeOf')
+						return Reflect.getPrototypeOf(target)
+					},
+					ownKeys(target) {
+						traps.handler('ownKeys')
+						return Reflect.ownKeys(target)
+					},
+					getOwnPropertyDescriptor(target, key) {
+						traps.handler('getOwnPropertyDescriptor', key)
+						return Reflect.getOwnPropertyDescriptor(target, key)
+					},
+					get(target, key, receiver) {
+						traps.handler('get', key)
+						return Reflect.get(target, key, receiver)
+					},
+				},
+			),
+		)
+
+		expect(picked).toStrictEqual({ label: 'nightly' })
+		expect(traps.calls).toEqual([
+			['getPrototypeOf'],
+			['ownKeys'],
+			['getOwnPropertyDescriptor', 'label'],
+			['getOwnPropertyDescriptor', 'dropped'],
+			['get', 'label'],
+			['get', 'dropped'],
+		])
+	})
+
+	it('raises a structure error carrying the exact value a getter throws', () => {
+		const error = captureContractError(() =>
+			door.pickDefined({
+				get size() {
+					throw OPTION_READ_FAILURE
+				},
+			}),
+		)
+
+		expect(error.message).toBe('pickDefined: source could not be read')
+		expect(error.code).toBe('structure')
+		expect(error.context).toBeUndefined()
+		expect(error.cause).toBe(OPTION_READ_FAILURE)
+	})
+
+	it('keeps a key as an own value while Object.prototype holds an accessor of its name', () => {
+		const reads = createRecorder<[key: string]>()
+
+		const picked = pollutePrototype(
+			Object.prototype,
+			'size',
+			() => {
+				reads.handler('size')
+				return 'polluted'
+			},
+			() => door.attempt(() => door.pickDefined({ size: 2, label: 'nightly' })),
+		)
+
+		expect(picked).toStrictEqual({ success: true, value: { size: 2, label: 'nightly' } })
+		expect(reads.calls).toEqual([])
+	})
+
+	it('keeps a key as an own value when its source getter installs an Object.prototype accessor of its name', () => {
+		const runs = createRecorder<[access: string]>()
+
+		const picked = door.attempt((): unknown => {
+			try {
+				return door.pickDefined({
+					get size() {
+						Reflect.defineProperty(Object.prototype, 'size', {
+							configurable: true,
+							get: () => {
+								runs.handler('get')
+								return 'polluted'
+							},
+							set: () => {
+								runs.handler('set')
+							},
+						})
+						return 2
+					},
+					label: 'nightly',
+				})
+			} finally {
+				Reflect.deleteProperty(Object.prototype, 'size')
+			}
+		})
+
+		expect(picked).toStrictEqual({ success: true, value: { size: 2, label: 'nightly' } })
+		expect(runs.calls).toEqual([])
+	})
+
+	it('copies the same record while Object.prototype answers a context read', () => {
+		const picked = pollutePrototype(
+			Object.prototype,
+			'context',
+			() => {
+				throw OPTION_READ_FAILURE
+			},
+			() => door.attempt(() => door.pickDefined({ size: 2 })),
+		)
+
+		expect(picked).toStrictEqual({ success: true, value: { size: 2 } })
+	})
+
+	it('copies the same record while the native array iterator next lies', () => {
+		const picked = replaceIntrinsic(
+			Object.getPrototypeOf([].values()),
+			'next',
+			() => ({ done: true, value: undefined }),
+			() => door.attempt(() => door.pickDefined({ size: 2 })),
+		)
+
+		expect(picked).toStrictEqual({ success: true, value: { size: 2 } })
+	})
+})
+
 describe('resolveOptionFields', () => {
 	it.each([
 		{
@@ -7473,6 +7635,75 @@ describe('resolveOptionFields', () => {
 		expect(Object.keys(Object(resolved))).toEqual(['__proto__', 'size'])
 		expect(Object.getOwnPropertyDescriptor(resolved, '__proto__')?.value).toBe(2)
 		expect(Object.isFrozen(resolved)).toBe(true)
+	})
+
+	it('keeps a group declared as __proto__ as an own data key of a plain record', () => {
+		const resolved: unknown = door.resolveOptionFields(undefined, {
+			['__proto__']: door.groupOption(SMALL_OPTION_FIELDS),
+		})
+
+		expect(Object.getPrototypeOf(resolved)).toBe(Object.prototype)
+		expect(Object.keys(Object(resolved))).toEqual(['__proto__'])
+		expect(Object.getOwnPropertyDescriptor(resolved, '__proto__')?.value).toStrictEqual({ size: 8 })
+	})
+
+	it.each([
+		{ key: 'size', source: { size: 2 }, fields: SMALL_OPTION_FIELDS, expected: { size: 2 } },
+		{
+			key: 'retry',
+			source: { name: 'sync', retry: { attempts: 2 } },
+			fields: GROUPED_OPTION_FIELDS,
+			expected: { name: 'sync', retry: { budget: 20 } },
+		},
+	])('keeps $key as an own value while Object.prototype holds an accessor of its name', (row) => {
+		const reads = createRecorder<[key: string]>()
+
+		const outcome = pollutePrototype(
+			Object.prototype,
+			row.key,
+			() => {
+				reads.handler(row.key)
+				return 'polluted'
+			},
+			() => door.attempt((): unknown => door.resolveOptionFields(row.source, row.fields)),
+		)
+
+		expect(outcome).toStrictEqual({ success: true, value: row.expected })
+		expect(reads.calls).toEqual([])
+	})
+
+	it('keeps size as an own value when its guard installs an Object.prototype accessor of its name during the call', () => {
+		const runs = createRecorder<[access: string]>()
+
+		const outcome = door.attempt((): unknown => {
+			try {
+				return door.resolveOptionFields(
+					{ size: 2 },
+					{
+						size: door.defaultOption((value: unknown): value is number => {
+							if (value === 2) {
+								Reflect.defineProperty(Object.prototype, 'size', {
+									configurable: true,
+									get: () => {
+										runs.handler('get')
+										return 'polluted'
+									},
+									set: () => {
+										runs.handler('set')
+									},
+								})
+							}
+							return door.isInteger(value)
+						}, 8),
+					},
+				)
+			} finally {
+				Reflect.deleteProperty(Object.prototype, 'size')
+			}
+		})
+
+		expect(outcome).toStrictEqual({ success: true, value: { size: 2 } })
+		expect(runs.calls).toEqual([])
 	})
 
 	it('also freezes a nested group record and keeps the caller value identity of each field', () => {
@@ -7625,6 +7856,27 @@ describe('resolveOptionFields', () => {
 			}),
 		).toThrow(row.message)
 		expect(faults.calls).toStrictEqual([[row.fault]])
+	})
+
+	it.each([
+		{ base: 'no', options: {}, path: ['outer', 'inner', 'size'] },
+		{ base: 'an empty list', options: { path: [] }, path: ['outer', 'inner', 'size'] },
+		{ base: 'a string', options: { path: 'pool' }, path: ['pool', 'outer', 'inner', 'size'] },
+		{
+			base: 'a list',
+			options: { path: ['pool', 'first'] },
+			path: ['pool', 'first', 'outer', 'inner', 'size'],
+		},
+	])('names every group in a fault path under $base base path', (row) => {
+		const error = captureContractError(() =>
+			door.resolveOptionFields(
+				{ outer: { inner: { size: 'nope' } } },
+				{ outer: door.groupOption({ inner: door.groupOption(SMALL_OPTION_FIELDS) }) },
+				row.options,
+			),
+		)
+
+		expect(error.context?.path).toEqual(row.path)
 	})
 
 	it('still throws the built-path error for a caller path that holds a hole', () => {

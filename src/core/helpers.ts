@@ -5223,7 +5223,10 @@ export function resolveOptionFields<TFields extends OptionFieldMap>(
 			rawValues[key] = readOutcome.value
 		}
 	}
-	const descriptors: Record<string, PropertyDescriptor> = INTRINSICS.create(null)
+	const snapshot: ResolvedOptionMap<TFields> & Record<string, unknown> = INTRINSICS.create(
+		INTRINSICS.base,
+	)
+	const members: Record<string, unknown> = snapshot
 	for (let index = 0; index < fieldKeys.length; index++) {
 		const key = fieldKeys[index]
 		if (key === undefined) continue
@@ -5239,7 +5242,8 @@ export function resolveOptionFields<TFields extends OptionFieldMap>(
 				field.fields,
 				{
 					door,
-					path: childPath ?? buildChildPath(basePath, key),
+					// A one-segment path passes as its string, so the group's non-group fields build no path until a fault.
+					path: rawPath === undefined ? key : (childPath ?? buildChildPath(basePath, key)),
 					...(refuse === undefined ? {} : { refuse }),
 				},
 				depth + 1,
@@ -5248,14 +5252,16 @@ export function resolveOptionFields<TFields extends OptionFieldMap>(
 				fieldNormalize === undefined
 					? resolvedGroup
 					: INTRINSICS.reflect.apply(fieldNormalize, undefined, [resolvedGroup])
-			const groupDescriptor = {
-				__proto__: null,
-				value: normalizedGroup,
-				enumerable: true,
-				configurable: true,
-				writable: true,
-			}
-			descriptors[key] = groupDescriptor
+			if (INTRINSICS.own(INTRINSICS.base, key)) {
+				const descriptor = {
+					__proto__: null,
+					value: normalizedGroup,
+					enumerable: true,
+					configurable: true,
+					writable: true,
+				}
+				INTRINSICS.define(members, key, descriptor)
+			} else members[key] = normalizedGroup
 			continue
 		}
 		const fieldLimit = INTRINSICS.own(field, 'limit') ? field.limit : undefined
@@ -5293,16 +5299,18 @@ export function resolveOptionFields<TFields extends OptionFieldMap>(
 			fieldNormalize === undefined
 				? candidate
 				: INTRINSICS.reflect.apply(fieldNormalize, undefined, [candidate])
-		const fieldDescriptor = {
-			__proto__: null,
-			value: normalized,
-			enumerable: true,
-			configurable: true,
-			writable: true,
-		}
-		descriptors[key] = fieldDescriptor
+		// A write reaches an `Object.prototype` setter or read-only member, so a key it owns is defined.
+		if (INTRINSICS.own(INTRINSICS.base, key)) {
+			const descriptor = {
+				__proto__: null,
+				value: normalized,
+				enumerable: true,
+				configurable: true,
+				writable: true,
+			}
+			INTRINSICS.define(members, key, descriptor)
+		} else members[key] = normalized
 	}
-	const snapshot: ResolvedOptionMap<TFields> = INTRINSICS.create(INTRINSICS.base, descriptors)
 	INTRINSICS.freeze(snapshot)
 	return snapshot
 }
@@ -5424,7 +5432,7 @@ export function resolveOptions<
  * @remarks
  * Omits keys whose value is `undefined` so forwarding option bags stays compatible with
  * `exactOptionalPropertyTypes`. Returns an empty frozen record when `source` is `undefined`,
- * reads each key once through {@link readValue}, and refuses non-record inputs.
+ * reads each key once inside {@link attempt}, and refuses non-record inputs.
  *
  * @param source - A plain record carrying optional properties or `undefined`
  * @returns A frozen plain record owning only non-`undefined` properties
@@ -5447,47 +5455,42 @@ export function pickDefined<T extends object>(source: T | undefined): DefinedPic
 			context: { received: preview(input) },
 		})
 	}
-	const result = readValue(
-		() => {
-			if (!matchesRecordBrand(input)) return undefined
-			const keys = INTRINSICS.keys(input)
-			const observed = INTRINSICS.from(
-				iterateIndices(() => keys.length),
-				(index): readonly [string, unknown] | undefined => {
-					const key = keys[index]
-					if (key === undefined) return undefined
-					const value = INTRINSICS.reflect.read(input, key)
-					return value === undefined ? undefined : [key, value]
-				},
-			)
-			const pairs = INTRINSICS.reflect.apply(INTRINSICS.select, readIndexView(observed), [
-				(entry: unknown) => entry !== undefined,
-			])
-			const descriptors = INTRINSICS.reflect.apply(INTRINSICS.project, readIndexView(pairs), [
-				(pair: readonly [string, unknown]) => [
-					pair[0],
-					{ __proto__: null, value: pair[1], enumerable: true, configurable: true, writable: true },
-				],
-			])
-			const snapshot: DefinedPick<T> = INTRINSICS.create(
-				INTRINSICS.base,
-				INTRINSICS.record<PropertyDescriptor>({
-					[Symbol.iterator]: INTRINSICS.reflect.apply(INTRINSICS.bind, INTRINSICS.iterator, [
-						descriptors,
-					]),
-				}),
-			)
-			return snapshot
-		},
-		'pickDefined',
-		{ subject: 'source' },
-	)
-	if (result === undefined) {
+	const outcome = attempt(() => {
+		if (!matchesRecordBrand(input)) return undefined
+		const keys = INTRINSICS.keys(input)
+		const snapshot: DefinedPick<T> & Record<string, unknown> = INTRINSICS.create(INTRINSICS.base)
+		const members: Record<string, unknown> = snapshot
+		for (let index = 0; index < keys.length; index++) {
+			const key = keys[index]
+			if (key === undefined) continue
+			const value = INTRINSICS.reflect.read(input, key)
+			if (value === undefined) continue
+			// A write reaches an `Object.prototype` setter or read-only member, so a key it owns is defined.
+			if (INTRINSICS.own(INTRINSICS.base, key)) {
+				const descriptor = {
+					__proto__: null,
+					value,
+					enumerable: true,
+					configurable: true,
+					writable: true,
+				}
+				INTRINSICS.define(members, key, descriptor)
+			} else members[key] = value
+		}
+		return snapshot
+	})
+	if (isFailure(outcome)) {
+		throw new ContractError('pickDefined: source could not be read', {
+			code: 'structure',
+			cause: outcome.error,
+		})
+	}
+	if (outcome.value === undefined) {
 		throw new ContractError('pickDefined: source must be a plain record', {
 			code: 'structure',
 			context: { received: preview(input) },
 		})
 	}
-	INTRINSICS.freeze(result)
-	return result
+	INTRINSICS.freeze(outcome.value)
+	return outcome.value
 }

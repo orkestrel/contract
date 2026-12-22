@@ -1,7 +1,8 @@
 // Times the field read a database pays per condition per row, the presence mask every compiled
-// object guard derives per call, the constructor option bag a runner resolves, and the preview a
-// refusal carries. Each answer is asserted before its cell is timed, and each preview cell
-// annotates its median latency in milliseconds.
+// object guard derives per call, the constructor option bag a runner resolves, the one-field bag a
+// per-call entity resolves, the feed row a corpus reader copies, and the preview a refusal carries.
+// Each answer is asserted before its cell is timed, and each preview cell annotates its median
+// latency in milliseconds.
 import {
 	buildPositions,
 	ContractError,
@@ -14,6 +15,7 @@ import {
 	isString,
 	lazyOption,
 	optionalOption,
+	pickDefined,
 	preview,
 	readPresence,
 	requiredOption,
@@ -52,6 +54,15 @@ const FULL_SOURCE = Object.freeze({
 	cache: FULL_CACHE,
 	retry: Object.freeze({ attempts: 5, delay: 100 }),
 })
+// A corpus reader's row: each key present, half of them undefined.
+const FEED_ROW = Object.freeze({
+	prompt: 'p',
+	completion: 'c',
+	text: undefined,
+	source: 's',
+	group: undefined,
+	domain: undefined,
+})
 const OPTION_REFUSE = (fault: { readonly reason: string }): Error => new Error(fault.reason)
 
 it('resolves an absent runner option bag to its defaults', async ({ bench }) => {
@@ -70,6 +81,32 @@ it('resolves a runner option bag that supplies every field', async ({ bench }) =
 	).toStrictEqual({ ...FULL_SOURCE, retry: { attempts: 5, delay: 100 } })
 	const result = await bench('resolves a runner option bag that supplies every field', {}, () => {
 		resolveOptionFields(FULL_SOURCE, FULL_FIELDS, { door: 'new Runner', refuse: OPTION_REFUSE })
+	}).run({ time: 1000 })
+	expect(result.state).toBe('completed')
+})
+
+it('resolves a one-field option bag declared at the call', async ({ bench }) => {
+	expect(
+		resolveOptionFields(
+			{ cache: FULL_CACHE },
+			{ cache: requiredOption(isMap) },
+			{ door: 'new Merge', refuse: OPTION_REFUSE },
+		),
+	).toStrictEqual({ cache: FULL_CACHE })
+	const result = await bench('resolves a one-field option bag declared at the call', {}, () => {
+		resolveOptionFields(
+			{ cache: FULL_CACHE },
+			{ cache: requiredOption(isMap) },
+			{ door: 'new Merge', refuse: OPTION_REFUSE },
+		)
+	}).run({ time: 1000 })
+	expect(result.state).toBe('completed')
+})
+
+it('picks the defined members of a six-key feed row', async ({ bench }) => {
+	expect(pickDefined(FEED_ROW)).toStrictEqual({ prompt: 'p', completion: 'c', source: 's' })
+	const result = await bench('picks the defined members of a six-key feed row', {}, () => {
+		pickDefined(FEED_ROW)
 	}).run({ time: 1000 })
 	expect(result.state).toBe('completed')
 })
