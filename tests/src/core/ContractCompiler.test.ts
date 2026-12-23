@@ -25,6 +25,7 @@ import {
 	cloneJSONValue,
 	cloneShape,
 	createContract,
+	dateShape,
 	functionShape,
 	integerShape,
 	interfaceShape,
@@ -90,8 +91,96 @@ import {
 	throwSentinel,
 	DESCRIPTOR_POLLUTION_ROWS,
 } from '../../setup.js'
-import { createRecorder } from '@orkestrel/test'
+import v8 from 'node:v8'
+import { createRecorder, waitForCondition } from '@orkestrel/test'
 import { describe, expect, it } from 'vitest'
+
+describe('ContractCompiler — a kept artifact', () => {
+	const batch = 40
+	const address = objectShape({ city: stringShape({ min: 1 }) })
+	// Every category, both union modes with and without a discriminant, and a node two parents share.
+	const declaration = objectShape({
+		id: stringShape({ min: 1, pattern: /^[a-z]+$/ }),
+		day: dateShape(),
+		age: integerShape({ min: 0 }),
+		ratio: numberShape({ over: 0, under: 1 }),
+		flag: booleanShape(),
+		nothing: nullShape(),
+		data: jsonShape(),
+		call: functionShape(),
+		none: undefinedShape(),
+		held: shapeShape(),
+		state: literalShape(['open', 'shut']),
+		home: address,
+		work: optionalShape(address),
+		list: arrayShape(nullableShape(address), { max: 4 }),
+		named: unionShape(
+			objectShape({ tag: literalShape(['a']), value: stringShape() }),
+			objectShape({ tag: literalShape(['b']), value: integerShape() }),
+		),
+		exact: oneOfShape(
+			objectShape({ tag: literalShape(['c']), value: stringShape() }),
+			objectShape({ tag: literalShape(['d']), value: integerShape() }),
+		),
+		either: unionShape(stringShape(), integerShape()),
+		one: oneOfShape(stringShape(), integerShape()),
+		filled: optionalShape(stringShape(), { default: 'x' }),
+		table: recordShape(integerShape()),
+		face: interfaceShape({ read: functionShape(), size: optionalShape(integerShape()) }),
+		raw: rawShape({ type: 'string' }),
+	})
+
+	// Each count follows a full collection. V8 can hold one compiler behind a build it is optimizing
+	// on another thread, so each reading waits for that hold to end, which a retained compiler never does.
+	it.for<readonly [string, () => unknown]>([
+		['guard', () => new ContractCompiler(declaration).guard],
+		['parser', () => new ContractCompiler(declaration).parser],
+		['auditor', () => new ContractCompiler(declaration).auditor],
+		['reporter', () => new ContractCompiler(declaration).reporter],
+		['generator', () => new ContractCompiler(declaration).generator],
+		['owner', () => new ContractCompiler(declaration).owner],
+		['contract', () => new ContractCompiler(declaration).contract],
+		['createContract result for one node', () => createContract(shapeShape())],
+		['createContract result for an unsealed declaration', () => createContract(declaration)],
+		['compileGuard result', () => compileGuard(declaration)],
+		['compileParser result', () => compileParser(declaration)],
+	])('leaves its compiler unreachable while a caller keeps the %s', async ([, build], context) => {
+		context.skip(
+			typeof v8.queryObjects !== 'function',
+			'this runtime has no `v8.queryObjects` to count live compilers with',
+		)
+		const baseline = v8.queryObjects(ContractCompiler, { format: 'count' })
+		const dropped = Array.from({ length: batch }, () => build() !== undefined)
+		await waitForCondition(
+			'every compiler behind a dropped artifact is collected',
+			() => v8.queryObjects(ContractCompiler, { format: 'count' }) <= baseline,
+			{ budget: 3_000 },
+		)
+		const control = v8.queryObjects(ContractCompiler, { format: 'count' })
+		const artifacts = Array.from({ length: batch }, build)
+		await waitForCondition(
+			'every compiler behind a kept artifact is collected',
+			() => v8.queryObjects(ContractCompiler, { format: 'count' }) <= control,
+			{ budget: 3_000 },
+		)
+		// The positive control: a count that could not see a kept compiler fails here. A hold that
+		// ends between the two readings lowers the rise, so the next attempt keeps another batch.
+		const compilers: Array<ReadonlyArray<ContractCompiler<typeof declaration>>> = []
+		await waitForCondition(
+			'a kept batch raises the count by its size',
+			() => {
+				const before = v8.queryObjects(ContractCompiler, { format: 'count' })
+				compilers.push(Array.from({ length: batch }, () => new ContractCompiler(declaration)))
+				return v8.queryObjects(ContractCompiler, { format: 'count' }) - before === batch
+			},
+			{ budget: 3_000 },
+		)
+		// Read after the last count, so each batch is held through it.
+		expect(dropped).toHaveLength(batch)
+		expect(new Set(artifacts).size).toBe(batch)
+		expect(new Set(compilers.flat()).size).toBe(batch * compilers.length)
+	})
+})
 
 describe('ContractCompiler', () => {
 	it('keeps HEAD compiled artifacts under polluted array construction', () => {

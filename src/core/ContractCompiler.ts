@@ -789,6 +789,35 @@ export class ContractCompiler<
 				readonly hint: { readonly key: string; readonly expected: readonly LiteralValue[] }
 		  }
 		| undefined {
+		const tables = this.#tablesOf(owned)
+		const named = tables?.[0]
+		if (tables === undefined || named === undefined) return undefined
+		return {
+			hint: INTRINSICS.freeze({ key: named.key, expected: named.expected }),
+			select: (value: unknown): number | undefined => {
+				if (!isObject(value)) return undefined
+				for (let index = 0, count = tables.length; index < count; index++) {
+					const table = tables[index]
+					if (table === undefined) continue
+					const held = attempt(() => INTRINSICS.describe(value, table.key))
+					if (isFailure(held) || held.value === undefined) continue
+					if (!INTRINSICS.own(held.value, 'value')) continue
+					const arm = INTRINSICS.reflect.apply(INTRINSICS.fetch, table.members, [held.value.value])
+					if (arm !== undefined && arm >= 0) return arm
+				}
+				return undefined
+			},
+		}
+	}
+
+	// One table per key every arm declares as a literal, absent when an arm is no object.
+	#tablesOf(owned: UnionShape):
+		| ReadonlyArray<{
+				readonly key: string
+				readonly members: Map<unknown, number>
+				readonly expected: readonly LiteralValue[]
+		  }>
+		| undefined {
 		const arms: readonly ObjectShape[] = INTRINSICS.reflect.apply(
 			INTRINSICS.select,
 			readIndexView(owned.variants),
@@ -807,31 +836,9 @@ export class ContractCompiler<
 					]),
 			],
 		)
-		const tables: ReadonlyArray<{
-			readonly key: string
-			readonly members: Map<unknown, number>
-			readonly expected: readonly LiteralValue[]
-		}> = INTRINSICS.reflect.apply(INTRINSICS.project, readIndexView(keys), [
+		return INTRINSICS.reflect.apply(INTRINSICS.project, readIndexView(keys), [
 			(key: string) => this.#tableOf(key, arms),
 		])
-		const named = tables[0]
-		if (named === undefined) return undefined
-		return {
-			hint: INTRINSICS.freeze({ key: named.key, expected: named.expected }),
-			select: (value: unknown): number | undefined => {
-				if (!isObject(value)) return undefined
-				for (let index = 0, count = tables.length; index < count; index++) {
-					const table = tables[index]
-					if (table === undefined) continue
-					const held = attempt(() => INTRINSICS.describe(value, table.key))
-					if (isFailure(held) || held.value === undefined) continue
-					if (!INTRINSICS.own(held.value, 'value')) continue
-					const arm = INTRINSICS.reflect.apply(INTRINSICS.fetch, table.members, [held.value.value])
-					if (arm !== undefined && arm >= 0) return arm
-				}
-				return undefined
-			},
-		}
 	}
 
 	// One key's literals, each with the arm that alone holds it, or -1 when two arms do.
@@ -862,10 +869,13 @@ export class ContractCompiler<
 
 	// The union parser's own two steps, over the named arm alone. A value that arm accepts
 	// returns by identity, and a coercion must satisfy the arm's guard.
-	#parseArm(
+	// A step a kept artifact calls is a static field: a call through `this` would keep the
+	// compiler, and a static private method of this class faults when Node loads the module
+	// from its compile cache.
+	static readonly #parseArm = (
 		arm: { readonly parse: Parser<unknown>; readonly guard: Guard<unknown> },
 		value: unknown,
-	): unknown {
+	): unknown => {
 		if (arm.guard(value)) return value
 		const parsed = arm.parse(value)
 		return parsed !== undefined && arm.guard(parsed) ? parsed : undefined
@@ -1177,16 +1187,45 @@ export class ContractCompiler<
 		)
 	}
 
-	#acceptShape(value: unknown): boolean {
-		return isSuccess(
+	static readonly #acceptShape = (value: unknown): boolean =>
+		isSuccess(
 			attempt(() => {
 				const validator = new ShapeValidator(value)
 				validator.validate()
 				refuseExpansion(validator.expansion)
 			}),
 		)
+
+	#guardEntriesOf(owned: ObjectShape): ReadonlyArray<{
+		readonly key: string
+		readonly guard: Guard<unknown>
+		readonly optional: boolean
+	}> {
+		return INTRINSICS.reflect.apply(
+			INTRINSICS.expand,
+			readIndexView(INTRINSICS.keys(owned.properties)),
+			[
+				(key: string) => {
+					const child = owned.properties[key]
+					if (child === undefined) return []
+					const optional = child.category === 'optional'
+					return [{ key, guard: this.#guardAt(optional ? child.inner : child), optional }]
+				},
+			],
+		)
 	}
 
+	#guardArmsOf(owned: UnionShape): ReadonlyArray<Guard<unknown>> {
+		return INTRINSICS.reflect.apply(INTRINSICS.expand, readIndexView(owned.variants), [
+			(variant: ContractShape | undefined) =>
+				variant === undefined ? [] : [this.#guardAt(variant)],
+		])
+	}
+
+	// The closures one call of a per-node method creates share one context, so an arrow there
+	// that names `this` keeps this compiler for as long as any artifact lives. The `#guardOf`,
+	// `#parserOf`, `#auditOf`, `#reportOf`, and `#seedOf` methods read their children through
+	// methods that return plain data instead.
 	#guardOf(index: number): Guard<unknown> {
 		const owned = this.#node(index)
 		switch (owned.category) {
@@ -1210,7 +1249,7 @@ export class ContractCompiler<
 			case 'undefined':
 				return isUndefined
 			case 'shape':
-				return (value): value is ContractShape => this.#acceptShape(value)
+				return (value): value is ContractShape => ContractCompiler.#acceptShape(value)
 			case 'literal':
 				// `literalOf` IS the package's literal match (SameValueZero over an owned
 				// `Set`); the array form takes a machine-generated vocabulary no spread
@@ -1240,22 +1279,7 @@ export class ContractCompiler<
 				// Honest typing: a null-prototype accumulator so a property literally
 				// named '__proto__' becomes an own data key instead of mutating the
 				// prototype — the same pattern `pickOf` uses (combinators.ts).
-				const entries: ReadonlyArray<{
-					readonly key: string
-					readonly guard: Guard<unknown>
-					readonly optional: boolean
-				}> = INTRINSICS.reflect.apply(
-					INTRINSICS.expand,
-					readIndexView(INTRINSICS.keys(owned.properties)),
-					[
-						(key: string) => {
-							const child = owned.properties[key]
-							if (child === undefined) return []
-							const optional = child.category === 'optional'
-							return [{ key, guard: this.#guardAt(optional ? child.inner : child), optional }]
-						},
-					],
-				)
+				const entries = this.#guardEntriesOf(owned)
 				const pairs = INTRINSICS.reflect.apply(INTRINSICS.project, readIndexView(entries), [
 					(entry: (typeof entries)[number]) => [entry.key, entry.guard],
 				])
@@ -1350,14 +1374,7 @@ export class ContractCompiler<
 				}
 			}
 			case 'union': {
-				const guards: Array<Guard<unknown>> = INTRINSICS.reflect.apply(
-					INTRINSICS.expand,
-					readIndexView(owned.variants),
-					[
-						(variant: ContractShape | undefined) =>
-							variant === undefined ? [] : [this.#guardAt(variant)],
-					],
-				)
+				const guards = this.#guardArmsOf(owned)
 				// The arm a value's discriminant names answers alone in both modes, as it does at
 				// every other door; a value that names none takes the every-arm rule.
 				const discriminated = this.#discriminate(owned)
@@ -1431,6 +1448,48 @@ export class ContractCompiler<
 		return compiled
 	}
 
+	#parserEntriesOf(owned: ObjectShape): ReadonlyArray<{
+		readonly key: string
+		readonly parse: Parser<unknown>
+		readonly optional: boolean
+		readonly fill: JSONValue | undefined
+		readonly admits: boolean
+	}> {
+		return INTRINSICS.reflect.apply(
+			INTRINSICS.expand,
+			readIndexView(INTRINSICS.keys(owned.properties)),
+			[
+				(key: string) => {
+					const child = owned.properties[key]
+					if (child === undefined) return []
+					const optional = child.category === 'optional'
+					const inner = optional ? child.inner : child
+					return [
+						{
+							key,
+							parse: this.#parserAt(inner),
+							optional,
+							fill: optional && INTRINSICS.own(child, 'default') ? child.default : undefined,
+							admits: this.#admits(inner),
+						},
+					]
+				},
+			],
+		)
+	}
+
+	#parserArmsOf(owned: UnionShape): ReadonlyArray<{
+		readonly parse: Parser<unknown>
+		readonly guard: Guard<unknown>
+	}> {
+		return INTRINSICS.reflect.apply(INTRINSICS.expand, readIndexView(owned.variants), [
+			(variant: ContractShape | undefined) =>
+				variant === undefined
+					? []
+					: [{ parse: this.#parserAt(variant), guard: this.#guardAt(variant) }],
+		])
+	}
+
 	#parserOf(index: number): Parser<unknown> {
 		const owned = this.#node(index)
 		switch (owned.category) {
@@ -1476,7 +1535,7 @@ export class ContractCompiler<
 			case 'undefined':
 				return () => undefined
 			case 'shape':
-				return (value) => (this.#acceptShape(value) ? value : undefined)
+				return (value) => (ContractCompiler.#acceptShape(value) ? value : undefined)
 			// The literal parser trims a matching string but never numeric-coerces —
 			// `'42'` never parses to the literal `42`; only an exact (post-trim) match
 			// of one of the shape's `values` succeeds. This is an intended leniency,
@@ -1546,30 +1605,7 @@ export class ContractCompiler<
 			// auditor is the artifact that reports it, one `'extra'` fault per
 			// undeclared key.
 			case 'object': {
-				const keyList = INTRINSICS.keys(owned.properties)
-				const entries: ReadonlyArray<{
-					readonly key: string
-					readonly parse: Parser<unknown>
-					readonly optional: boolean
-					readonly fill: JSONValue | undefined
-					readonly admits: boolean
-				}> = INTRINSICS.reflect.apply(INTRINSICS.expand, readIndexView(keyList), [
-					(key: string) => {
-						const child = owned.properties[key]
-						if (child === undefined) return []
-						const optional = child.category === 'optional'
-						const inner = optional ? child.inner : child
-						return [
-							{
-								key,
-								parse: this.#parserAt(inner),
-								optional,
-								fill: optional && INTRINSICS.own(child, 'default') ? child.default : undefined,
-								admits: this.#admits(inner),
-							},
-						]
-					},
-				])
+				const entries = this.#parserEntriesOf(owned)
 				const known = readValue(
 					() =>
 						collectMembers(
@@ -1699,20 +1735,7 @@ export class ContractCompiler<
 				}
 			}
 			case 'union': {
-				const variants: ReadonlyArray<{
-					readonly parse: Parser<unknown>
-					readonly guard: Guard<unknown>
-				}> = INTRINSICS.reflect.apply(INTRINSICS.expand, readIndexView(owned.variants), [
-					(variant: ContractShape | undefined) =>
-						variant === undefined
-							? []
-							: [
-									{
-										parse: this.#parserAt(variant),
-										guard: this.#guardAt(variant),
-									},
-								],
-				])
+				const variants = this.#parserArmsOf(owned)
 				const discriminated = this.#discriminate(owned)
 				// `oneOf` exactly-one semantics (documented on `oneOfShape`): judged on
 				// the RAW input's guard matches only — no coercion fallback. Exactly one
@@ -1726,7 +1749,7 @@ export class ContractCompiler<
 					return (value) => {
 						const selected = discriminated?.select(value)
 						const arm = selected === undefined ? undefined : variants[selected]
-						if (arm !== undefined) return this.#parseArm(arm, value)
+						if (arm !== undefined) return ContractCompiler.#parseArm(arm, value)
 						// Indexed, not `filter`: an array prototype method decides how many
 						// variants matched, and a substitute answering a rigged list decides
 						// what this parser publishes.
@@ -1743,7 +1766,7 @@ export class ContractCompiler<
 				return (value) => {
 					const selected = discriminated?.select(value)
 					const arm = selected === undefined ? undefined : variants[selected]
-					if (arm !== undefined) return this.#parseArm(arm, value)
+					if (arm !== undefined) return ContractCompiler.#parseArm(arm, value)
 					// Identity pass first, so guard-valid input is never rejected by its
 					// parser (`.claude/rules/patterns.md` § Validation and contracts): a
 					// value already valid against ANY variant's guard is returned
@@ -1890,6 +1913,42 @@ export class ContractCompiler<
 		return compiled
 	}
 
+	#auditEntriesOf(owned: ObjectShape): ReadonlyArray<{
+		readonly key: string
+		readonly audit: (
+			value: unknown,
+			path: readonly string[],
+			built?: boolean,
+		) => readonly AuditFault[]
+		readonly optional: boolean
+		readonly kind: FaultKind
+	}> {
+		return INTRINSICS.reflect.apply(
+			INTRINSICS.expand,
+			readIndexView(INTRINSICS.keys(owned.properties)),
+			[
+				(key: string) => {
+					const child = owned.properties[key]
+					if (child === undefined) return []
+					const optional = child.category === 'optional'
+					const inner = optional ? child.inner : child
+					return [{ key, audit: this.#auditAt(inner), optional, kind: shapeToKind(inner) }]
+				},
+			],
+		)
+	}
+
+	#auditArmsOf(
+		owned: UnionShape,
+	): ReadonlyArray<
+		(value: unknown, path: readonly string[], built?: boolean) => readonly AuditFault[]
+	> {
+		return INTRINSICS.reflect.apply(INTRINSICS.expand, readIndexView(owned.variants), [
+			(variant: ContractShape | undefined) =>
+				variant === undefined ? [] : [this.#auditAt(variant)],
+		])
+	}
+
 	#auditOf(
 		index: number,
 	): (value: unknown, path: readonly string[], built?: boolean) => readonly AuditFault[] {
@@ -1972,7 +2031,7 @@ export class ContractCompiler<
 						: [{ reason: 'type', path, expected: 'undefined', received: preview(value) }]
 			case 'shape':
 				return (value, path) =>
-					this.#acceptShape(value)
+					ContractCompiler.#acceptShape(value)
 						? []
 						: [{ reason: 'type', path, expected: 'shape', received: preview(value) }]
 			case 'literal': {
@@ -2057,31 +2116,7 @@ export class ContractCompiler<
 			}
 			case 'object': {
 				const declaredKeys = INTRINSICS.keys(owned.properties)
-				const entries: ReadonlyArray<{
-					readonly key: string
-					readonly audit: (
-						value: unknown,
-						path: readonly string[],
-						built?: boolean,
-					) => readonly AuditFault[]
-					readonly optional: boolean
-					readonly kind: FaultKind
-				}> = INTRINSICS.reflect.apply(INTRINSICS.expand, readIndexView(declaredKeys), [
-					(key: string) => {
-						const child = owned.properties[key]
-						if (child === undefined) return []
-						const optional = child.category === 'optional'
-						const inner = optional ? child.inner : child
-						return [
-							{
-								key,
-								audit: this.#auditAt(inner),
-								optional,
-								kind: shapeToKind(inner),
-							},
-						]
-					},
-				])
+				const entries = this.#auditEntriesOf(owned)
 				const extra = owned.additionalProperties
 				const closed = extra === undefined || extra === false
 				const additional = closed || extra === true ? undefined : this.#auditAt(extra)
@@ -2234,12 +2269,7 @@ export class ContractCompiler<
 				}
 			}
 			case 'union': {
-				const plans: Array<
-					(value: unknown, path: readonly string[], built?: boolean) => readonly AuditFault[]
-				> = INTRINSICS.reflect.apply(INTRINSICS.expand, readIndexView(owned.variants), [
-					(variant: ContractShape | undefined) =>
-						variant === undefined ? [] : [this.#auditAt(variant)],
-				])
+				const plans = this.#auditArmsOf(owned)
 				const exclusive = owned.mode === 'oneOf'
 				const count = owned.variants.length
 				const discriminated = this.#discriminate(owned)
@@ -2376,6 +2406,48 @@ export class ContractCompiler<
 		return compiled
 	}
 
+	#reportEntriesOf(owned: ObjectShape): ReadonlyArray<{
+		readonly key: string
+		readonly report: (value: unknown, path: readonly string[], built?: boolean) => readonly Fault[]
+		readonly optional: boolean
+		readonly kind: FaultKind
+		readonly admits: boolean
+	}> {
+		return INTRINSICS.reflect.apply(
+			INTRINSICS.expand,
+			readIndexView(INTRINSICS.keys(owned.properties)),
+			[
+				(key: string) => {
+					const child = owned.properties[key]
+					if (child === undefined) return []
+					const optional = child.category === 'optional'
+					const inner = optional ? child.inner : child
+					return [
+						{
+							key,
+							report: this.#reportAt(inner),
+							optional,
+							kind: shapeToKind(inner),
+							admits: this.#admits(inner),
+						},
+					]
+				},
+			],
+		)
+	}
+
+	#reportArmsOf(owned: UnionShape): ReadonlyArray<{
+		readonly report: (value: unknown, path: readonly string[], built?: boolean) => readonly Fault[]
+		readonly guard: Guard<unknown>
+	}> {
+		return INTRINSICS.reflect.apply(INTRINSICS.expand, readIndexView(owned.variants), [
+			(variant: ContractShape | undefined) =>
+				variant === undefined
+					? []
+					: [{ report: this.#reportAt(variant), guard: this.#guardAt(variant) }],
+		])
+	}
+
 	#reportOf(
 		index: number,
 	): (value: unknown, path: readonly string[], built?: boolean) => readonly Fault[] {
@@ -2455,7 +2527,7 @@ export class ContractCompiler<
 			}
 			case 'shape':
 				return (value, path) =>
-					this.#acceptShape(value)
+					ContractCompiler.#acceptShape(value)
 						? []
 						: [{ reason: 'type', path, expected: 'shape', received: preview(value) }]
 			case 'array': {
@@ -2498,34 +2570,7 @@ export class ContractCompiler<
 				}
 			}
 			case 'object': {
-				const keyList = INTRINSICS.keys(owned.properties)
-				const entries: ReadonlyArray<{
-					readonly key: string
-					readonly report: (
-						value: unknown,
-						path: readonly string[],
-						built?: boolean,
-					) => readonly Fault[]
-					readonly optional: boolean
-					readonly kind: FaultKind
-					readonly admits: boolean
-				}> = INTRINSICS.reflect.apply(INTRINSICS.expand, readIndexView(keyList), [
-					(key: string) => {
-						const child = owned.properties[key]
-						if (child === undefined) return []
-						const optional = child.category === 'optional'
-						const inner = optional ? child.inner : child
-						return [
-							{
-								key,
-								report: this.#reportAt(inner),
-								optional,
-								kind: shapeToKind(inner),
-								admits: this.#admits(inner),
-							},
-						]
-					},
-				])
+				const entries = this.#reportEntriesOf(owned)
 				const names: readonly string[] = INTRINSICS.reflect.apply(
 					INTRINSICS.project,
 					readIndexView(entries),
@@ -2649,24 +2694,7 @@ export class ContractCompiler<
 				}
 			}
 			case 'union': {
-				const variants: ReadonlyArray<{
-					readonly report: (
-						value: unknown,
-						path: readonly string[],
-						built?: boolean,
-					) => readonly Fault[]
-					readonly guard: Guard<unknown>
-				}> = INTRINSICS.reflect.apply(INTRINSICS.expand, readIndexView(owned.variants), [
-					(variant: ContractShape | undefined) =>
-						variant === undefined
-							? []
-							: [
-									{
-										report: this.#reportAt(variant),
-										guard: this.#guardAt(variant),
-									},
-								],
-				])
+				const variants = this.#reportArmsOf(owned)
 				const plans: ReadonlyArray<
 					(value: unknown, path: readonly string[], built?: boolean) => readonly Fault[]
 				> = INTRINSICS.reflect.apply(INTRINSICS.project, readIndexView(variants), [
@@ -2824,6 +2852,29 @@ export class ContractCompiler<
 		return compiled
 	}
 
+	// The declared slots of an object's `properties` or an interface's `members`.
+	#seedEntriesOf(slots: Readonly<Record<string, ContractShape>>): ReadonlyArray<{
+		readonly key: string
+		readonly seed: (random: RandomFunction) => unknown
+		readonly optional: boolean
+	}> {
+		return INTRINSICS.reflect.apply(INTRINSICS.expand, readIndexView(INTRINSICS.keys(slots)), [
+			(key: string) => {
+				const child = slots[key]
+				if (child === undefined) return []
+				const optional = child.category === 'optional'
+				return [{ key, seed: this.#seedAt(optional ? child.inner : child), optional }]
+			},
+		])
+	}
+
+	#seedArmsOf(owned: UnionShape): ReadonlyArray<(random: RandomFunction) => unknown> {
+		return INTRINSICS.reflect.apply(INTRINSICS.expand, readIndexView(owned.variants), [
+			(variant: ContractShape | undefined) =>
+				variant === undefined ? [] : [this.#seedAt(variant)],
+		])
+	}
+
 	#seedOf(index: number): (random: RandomFunction) => unknown {
 		const owned = this.#node(index)
 		switch (owned.category) {
@@ -2967,26 +3018,7 @@ export class ContractCompiler<
 				}
 			}
 			case 'object': {
-				const keyList = INTRINSICS.keys(owned.properties)
-				const entries: ReadonlyArray<{
-					readonly key: string
-					readonly seed: (random: RandomFunction) => unknown
-					readonly optional: boolean
-				}> = INTRINSICS.reflect.apply(INTRINSICS.expand, readIndexView(keyList), [
-					(key: string) => {
-						const child = owned.properties[key]
-						if (child === undefined) return []
-						const optional = child.category === 'optional'
-						const inner = optional ? child.inner : child
-						return [
-							{
-								key,
-								seed: this.#seedAt(inner),
-								optional,
-							},
-						]
-					},
-				])
+				const entries = this.#seedEntriesOf(owned.properties)
 				const extra = owned.additionalProperties
 				const tail =
 					extra === undefined || extra === true || extra === false ? undefined : this.#seedAt(extra)
@@ -3030,14 +3062,7 @@ export class ContractCompiler<
 				}
 			}
 			case 'union': {
-				const plans: Array<(random: RandomFunction) => unknown> = INTRINSICS.reflect.apply(
-					INTRINSICS.expand,
-					readIndexView(owned.variants),
-					[
-						(variant: ContractShape | undefined) =>
-							variant === undefined ? [] : [this.#seedAt(variant)],
-					],
-				)
+				const plans = this.#seedArmsOf(owned)
 				const count = owned.variants.length
 				const guard = count === 0 ? undefined : this.#guardAt(owned)
 				const attempts = INTRINSICS.max(GENERATION_ATTEMPT_LIMIT, count)
@@ -3078,22 +3103,7 @@ export class ContractCompiler<
 				return (random) => (drawRandom(random, 'nullable') < 0.2 ? null : inner(random))
 			}
 			case 'interface': {
-				const entries: ReadonlyArray<{
-					readonly key: string
-					readonly seed: (random: RandomFunction) => unknown
-					readonly optional: boolean
-				}> = INTRINSICS.reflect.apply(
-					INTRINSICS.expand,
-					readIndexView(INTRINSICS.keys(owned.members)),
-					[
-						(key: string) => {
-							const child = owned.members[key]
-							if (child === undefined) return []
-							const optional = child.category === 'optional'
-							return [{ key, seed: this.#seedAt(optional ? child.inner : child), optional }]
-						},
-					],
-				)
+				const entries = this.#seedEntriesOf(owned.members)
 				return (random) => {
 					const pairs = INTRINSICS.reflect.apply(INTRINSICS.expand, readIndexView(entries), [
 						(entry: (typeof entries)[number]) =>
@@ -3229,7 +3239,10 @@ export class ContractCompiler<
 		return (value: unknown): Result<unknown, ContractRefusal> => {
 			try {
 				const snapshot = new ValueCloner(value, options).clone()
-				return EvaluationScope.execute((owned: unknown) => this.#judge(judges, owned), snapshot)
+				return EvaluationScope.execute(
+					(owned: unknown) => ContractCompiler.#judge(judges, owned),
+					snapshot,
+				)
 			} catch (cause) {
 				return failure({ faults: [], cause })
 			}
@@ -3239,14 +3252,14 @@ export class ContractCompiler<
 	// The guard decides the verdict and the audit only explains a refusal, built as `admitValue`
 	// builds it. A held member read live can answer the audit differently, so an empty audit
 	// after a refused guard still refuses.
-	#judge(
+	static readonly #judge = (
 		judges: {
 			readonly guard: Guard<unknown>
 			readonly auditor: AuditorFunction
 			readonly parser: Parser<unknown>
 		},
 		value: unknown,
-	): Result<unknown, ContractRefusal> {
+	): Result<unknown, ContractRefusal> => {
 		if (judges.guard(value)) {
 			const parsed = judges.parser(value)
 			if (parsed === undefined && value !== undefined) return failure({ faults: [] })

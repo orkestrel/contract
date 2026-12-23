@@ -259,7 +259,8 @@ function runCached(args: readonly string[], cwd: string, cache: string): SpawnSy
 	return spawnSync(process.execPath, [...args], {
 		cwd,
 		encoding: 'utf8',
-		env: { ...process.env, NODE_COMPILE_CACHE: cache },
+		// A caller that disables the cache would leave the directory unfilled.
+		env: { ...process.env, NODE_COMPILE_CACHE: cache, NODE_DISABLE_COMPILE_CACHE: undefined },
 		timeout: 25_000,
 		windowsHide: true,
 	})

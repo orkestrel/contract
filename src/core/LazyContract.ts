@@ -45,7 +45,6 @@ import { ShapePass } from './ShapePass.js'
 export class LazyContract implements LazyContractInterface {
 	readonly #shape: ContractShape
 	#pending: ContractCompiler | undefined
-	#settled: ContractCompiler | undefined
 	#bundle: ContractInterface<unknown> | undefined
 
 	/**
@@ -70,9 +69,9 @@ export class LazyContract implements LazyContractInterface {
 	 */
 	publish(): ContractInterface<unknown> {
 		return contain(() => {
-			const compiler = this.#settled ?? (this.#pending ??= new ContractCompiler(this.#shape))
+			const source = this.#bundle ?? (this.#pending ??= new ContractCompiler(this.#shape))
 			return INTRINSICS.freeze({
-				schema: compiler.schema,
+				schema: source.schema,
 				is: this.#is(),
 				parse: this.#parse(),
 				audit: this.#audit(),
@@ -97,27 +96,33 @@ export class LazyContract implements LazyContractInterface {
 		}
 	}
 
+	// The bundle's type declares the value alone, so each diagnostic is read at the type it
+	// compiled under, which also takes a root path.
 	#audit(): AuditorFunction {
-		return (value: unknown, path?: readonly string[]) =>
-			(this.#settled ?? this.#settle('compileAuditor')).auditor(value, path)
+		return (value: unknown, path?: readonly string[]) => {
+			const audit: AuditorFunction = (this.#bundle ?? this.#settle('compileAuditor')).audit
+			return audit(value, path)
+		}
 	}
 
 	#explain(): ReporterFunction {
-		return (value: unknown, path?: readonly string[]) =>
-			(this.#settled ?? this.#settle('compileReporter')).reporter(value, path)
+		return (value: unknown, path?: readonly string[]) => {
+			const explain: ReporterFunction = (this.#bundle ?? this.#settle('compileReporter')).explain
+			return explain(value, path)
+		}
 	}
 
 	#generate(): SeederFunction<unknown> {
 		return (random?: RandomFunction): unknown =>
-			(this.#settled ?? this.#settle('compileGenerator')).generator(random)
+			(this.#bundle ?? this.#settle('compileGenerator')).generate(random)
 	}
 
 	// A compile that fails is a refusal like any other read failure, because `own` never throws.
 	#own(): OwnerFunction<unknown> {
 		return <V>(value: V): Result<V, ContractRefusal> => {
-			const settled = attempt(() => this.#settled ?? this.#settle('own'))
+			const settled = attempt(() => this.#bundle ?? this.#settle('own'))
 			if (isFailure(settled)) return failure({ faults: [], cause: settled.error })
-			return settled.value.owner(value)
+			return settled.value.own(value)
 		}
 	}
 
@@ -127,8 +132,9 @@ export class LazyContract implements LazyContractInterface {
 	}
 
 	// The pending compiler is dropped before it compiles, because a failure settles a
-	// compiler for good, and this one must not answer a later call.
-	#settle(door: string): ContractCompiler {
+	// compiler for good, and this one must not answer a later call. The bundle alone is
+	// kept after it compiles, so the compiler and its working set are free.
+	#settle(door: string): ContractInterface<unknown> {
 		return contain(() => {
 			if (ShapePass.tampered()) {
 				throw new ContractError(
@@ -138,9 +144,9 @@ export class LazyContract implements LazyContractInterface {
 			}
 			const compiler = this.#pending ?? new ContractCompiler(this.#shape)
 			this.#pending = undefined
-			this.#bundle = compiler.contract
-			this.#settled = compiler
-			return compiler
+			const bundle = compiler.contract
+			this.#bundle = bundle
+			return bundle
 		}, door)
 	}
 
