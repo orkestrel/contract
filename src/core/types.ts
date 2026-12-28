@@ -2197,6 +2197,96 @@ export interface ValueClonerInterface {
 }
 
 /**
+ * Names the edit operation carried by a {@link ValueDelta}.
+ *
+ * @remarks
+ * `'add'` introduces a key or trailing array element, `'remove'` deletes one, and `'replace'`
+ * swaps the value at a path.
+ */
+export type ValueDeltaOperation = 'add' | 'remove' | 'replace'
+
+/**
+ * Represents one key-aligned JSON difference between two finite acyclic values.
+ *
+ * @remarks
+ * `path` reuses {@link FieldPath}: the root uses `[]`, and nested object keys and array indices
+ * appear as ordered string segments.
+ *
+ * @example
+ * ```ts
+ * const delta: ValueDelta = { path: ['count'], operation: 'replace', before: 1, after: 2 }
+ * ```
+ */
+export interface ValueDelta {
+	/** Holds the path where the difference occurs. */
+	readonly path: FieldPath
+	/** Names the edit applied at the path. */
+	readonly operation: ValueDeltaOperation
+	/** Holds the prior value for `'remove'` and `'replace'` entries. */
+	readonly before?: unknown
+	/** Holds the next value for `'add'` and `'replace'` entries. */
+	readonly after?: unknown
+}
+
+/**
+ * Names the edit operation carried by a {@link SequenceEdit}.
+ *
+ * @remarks
+ * `'keep'` marks an equal pair, `'insert'` marks a target-only element, and `'delete'` marks a
+ * source-only element.
+ */
+export type SequenceEditOperation = 'keep' | 'insert' | 'delete'
+
+/**
+ * Represents one linear-space Myers edit between two ordered sequences.
+ *
+ * @remarks
+ * `'keep'` carries both `before` and `after` indices, `'delete'` carries `before`, and `'insert'`
+ * carries `after`.
+ *
+ * @example
+ * ```ts
+ * const edit: SequenceEdit<string> = { operation: 'insert', value: 'b', after: 1 }
+ * ```
+ */
+export interface SequenceEdit<T> {
+	/** Names the sequence edit operation. */
+	readonly operation: SequenceEditOperation
+	/** Holds the element value carried by the edit. */
+	readonly value: T
+	/** Holds the zero-based source index for `'keep'` and `'delete'` edits. */
+	readonly before?: number
+	/** Holds the zero-based target index for `'keep'` and `'insert'` edits. */
+	readonly after?: number
+}
+
+/**
+ * Configures structural JSON outlining and path selection for {@link truncateValue}.
+ *
+ * @remarks
+ * `measure` defaults to UTF-16 `text.length`, and `limit` defaults to `FAULT_TEXT_LIMIT`.
+ *
+ * @example
+ * ```ts
+ * const options: TruncateValueOptions = { limit: 256, entries: 3, text: 40 }
+ * ```
+ */
+export interface TruncateValueOptions {
+	/** Caps the measured size of the serialized JSON outline. */
+	readonly limit?: number
+	/** Caps container depth before deeper branches collapse to counts. */
+	readonly depth?: number
+	/** Caps the number of leading elements kept in each array. */
+	readonly entries?: number
+	/** Caps the UTF-16 length kept for each string when clipped. */
+	readonly text?: number
+	/** Selects a nested branch to outline instead of the root value. */
+	readonly path?: FieldPath
+	/** Measures serialized JSON text; defaults to UTF-16 string length. */
+	readonly measure?: (text: string) => number
+}
+
+/**
  * Infers a JSON Schema fragment for one retained value.
  */
 export interface ValueInfererInterface {

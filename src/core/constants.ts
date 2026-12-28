@@ -225,6 +225,8 @@ export const INTRINSICS = Object.freeze({
 	modifiers: Object.getOwnPropertyDescriptor(RegExp.prototype, 'flags')?.get,
 	/** Captures `Array` — array construction. */
 	list: Array,
+	/** Captures `Int32Array` — linear-space sequence-diff buffers. */
+	int32Array: Int32Array,
 	/** Captures `Array.prototype.sort` — the deterministic ordering every published schema is emitted in, dispatched through `apply`. */
 	order: Array.prototype.sort,
 	/** Captures `Array.prototype.some` for short-circuit membership checks. */

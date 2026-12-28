@@ -8287,3 +8287,337 @@ describe('resolveOptionFields', () => {
 		)
 	})
 })
+
+describe('value diff helpers', () => {
+	it('returns an empty frozen delta for key-reordered equal nested objects', () => {
+		const left = { b: 1, a: { d: 4, c: [1, { y: true, x: false }] } }
+		const right = { a: { c: [1, { x: false, y: true }], d: 4 }, b: 1 }
+
+		const deltas = door.computeValueDiff(left, right)
+
+		expect(deltas).toEqual([])
+		expect(Object.isFrozen(deltas)).toBe(true)
+	})
+
+	it('emits identical sorted deltas regardless of object insertion order', () => {
+		const first = door.computeValueDiff(
+			{ z: 1, a: { b: 2, k: 3 }, arr: [1, 2] },
+			{ a: { k: 4, c: 5 }, added: true, arr: [1, 9, 3] },
+		)
+		const second = door.computeValueDiff(
+			{ arr: [1, 2], a: { k: 3, b: 2 }, z: 1 },
+			{ arr: [1, 9, 3], added: true, a: { c: 5, k: 4 } },
+		)
+
+		expect(first).toEqual(second)
+		expect(first).toEqual([
+			{ path: ['a', 'b'], operation: 'remove', before: 2 },
+			{ path: ['a', 'c'], operation: 'add', after: 5 },
+			{ path: ['a', 'k'], operation: 'replace', before: 3, after: 4 },
+			{ path: ['added'], operation: 'add', after: true },
+			{ path: ['arr', '1'], operation: 'replace', before: 2, after: 9 },
+			{ path: ['arr', '2'], operation: 'add', after: 3 },
+			{ path: ['z'], operation: 'remove', before: 1 },
+		])
+		expect(Object.isFrozen(first[0])).toBe(true)
+		expect(Object.isFrozen(first[0]?.path)).toBe(true)
+	})
+
+	it('round-trips nested objects, arrays, shrinking tails, and root replacements exactly', () => {
+		const pairs: ReadonlyArray<readonly [unknown, unknown]> = [
+			[1, 2],
+			[{ a: 1 }, 'root'],
+			[
+				{ keep: 'ok', drop: 1, nested: { list: [1, 2, 3, 4], flag: false } },
+				{ keep: 'ok', add: [null, 'x'], nested: { list: [1, 20], flag: true } },
+			],
+			[
+				[1, 2, 3],
+				[1, 2, 3, 4, 5],
+			],
+			[
+				[1, 2, 3, 4, 5],
+				[1, 2],
+			],
+		]
+
+		const roundTripped = pairs.map(([before, after]) => {
+			const deltas = door.computeValueDiff(before, after)
+			const patched = door.applyValueDiff(before, deltas)
+			return {
+				actual: door.canonicalStringify(patched),
+				expected: door.canonicalStringify(after),
+			}
+		})
+
+		expect(roundTripped.map((row) => row.actual)).toEqual(roundTripped.map((row) => row.expected))
+	})
+
+	it('rejects NaN, Infinity, -0, cycles, sparse arrays, symbols, accessors, and non-plain objects', () => {
+		const cyclic: Record<string, unknown> = {}
+		cyclic.self = cyclic
+		const sparse: unknown[] = []
+		sparse[2] = 1
+		const accessor = Object.defineProperty({}, 'x', {
+			enumerable: true,
+			get: () => 1,
+		})
+		const symbolObject = { [Symbol('s')]: 1 }
+
+		expect(captureContractError(() => door.computeValueDiff(Number.NaN, 1)).code).toBe('bound')
+		expect(captureContractError(() => door.computeValueDiff(Infinity, 1)).code).toBe('bound')
+		expect(captureContractError(() => door.computeValueDiff(-Infinity, 1)).code).toBe('bound')
+		expect(captureContractError(() => door.computeValueDiff(-0, 0)).code).toBe('bound')
+		expect(captureContractError(() => door.computeValueDiff(0, -0)).code).toBe('bound')
+		expect(captureContractError(() => door.computeValueDiff(cyclic, {})).code).toBe('cycle')
+		expect(captureContractError(() => door.computeValueDiff(sparse, [])).code).toBe('structure')
+		expect(captureContractError(() => door.computeValueDiff(accessor, {})).code).toBe('structure')
+		expect(captureContractError(() => door.computeValueDiff(symbolObject, {})).code).toBe(
+			'structure',
+		)
+		expect(captureContractError(() => door.computeValueDiff(new Date(), {})).code).toBe('structure')
+		expect(captureContractError(() => door.computeValueDiff(undefined, {})).code).toBe('structure')
+		expect(door.applyValueDiff(0, [])).toBe(0)
+		expect(captureContractError(() => door.applyValueDiff(undefined, [])).code).toBe('structure')
+		expect(captureContractError(() => door.applyValueDiff(-0, [])).code).toBe('bound')
+	})
+
+	it('duplicates non-cyclic shared aliases cleanly in snapshotStrictJSON', () => {
+		const shared = { label: 'node' }
+		const cloned = door.snapshotStrictJSON({ left: shared, right: shared }, 'test')
+		expect(cloned).toEqual({ left: { label: 'node' }, right: { label: 'node' } })
+		expect(Object.getPrototypeOf(cloned)).toBeNull()
+	})
+
+	it('refuses prototype-pollution path segments and mismatched before values in applyValueDiff', () => {
+		expect(
+			captureContractError(() =>
+				door.applyValueDiff({}, [{ path: ['__proto__', 'polluted'], operation: 'add', after: 1 }]),
+			).code,
+		).toBe('structure')
+		expect(
+			captureContractError(() =>
+				door.applyValueDiff({}, [{ path: 'constructor', operation: 'add', after: 1 }]),
+			).code,
+		).toBe('structure')
+		expect(
+			captureContractError(() =>
+				door.applyValueDiff({}, [{ path: ['prototype'], operation: 'remove' }]),
+			).code,
+		).toBe('structure')
+		expect(
+			captureContractError(() =>
+				door.applyValueDiff({ a: 1 }, [{ path: ['a'], operation: 'replace', before: 2, after: 3 }]),
+			).code,
+		).toBe('structure')
+		expect(
+			captureContractError(() =>
+				door.applyValueDiff({ a: 1 }, [{ path: ['a'], operation: 'replace', after: Number.NaN }]),
+			).code,
+		).toBe('bound')
+	})
+
+	it('normalizes validated paths, canonical indices, and numeric delta ordering', () => {
+		expect(door.readValidatedPath('a.b', 'test', true)).toEqual(['a.b'])
+		expect(door.readValidatedPath(['items', '0'], 'test', true)).toEqual(['items', '0'])
+		expect(door.parseIndexSegment('0')).toBe(0)
+		expect(door.parseIndexSegment('12')).toBe(12)
+		expect(door.parseIndexSegment('01')).toBeUndefined()
+		expect(door.parseIndexSegment('')).toBeUndefined()
+		expect(door.compareDeltaPaths(['2'], ['10'])).toBeLessThan(0)
+		expect(door.compareDeltaPaths(['a'], ['b'])).toBeLessThan(0)
+	})
+})
+
+describe('computeSequenceDiff', () => {
+	it('diffs empty, identical, insert-only, delete-only, and custom equality sequences', () => {
+		expect(door.computeSequenceDiff([], [])).toEqual([])
+		expect(door.computeSequenceDiff(['a', 'b'], ['a', 'b'])).toEqual([
+			{ operation: 'keep', value: 'a', before: 0, after: 0 },
+			{ operation: 'keep', value: 'b', before: 1, after: 1 },
+		])
+		expect(door.computeSequenceDiff([], ['x', 'y'])).toEqual([
+			{ operation: 'insert', value: 'x', after: 0 },
+			{ operation: 'insert', value: 'y', after: 1 },
+		])
+		expect(door.computeSequenceDiff(['x', 'y'], [])).toEqual([
+			{ operation: 'delete', value: 'x', before: 0 },
+			{ operation: 'delete', value: 'y', before: 1 },
+		])
+		expect(
+			door.computeSequenceDiff(['A', 'b'], ['a', 'c'], (left, right) => {
+				return left.toLowerCase() === right.toLowerCase()
+			}),
+		).toEqual([
+			{ operation: 'keep', value: 'A', before: 0, after: 0 },
+			{ operation: 'delete', value: 'b', before: 1 },
+			{ operation: 'insert', value: 'c', after: 1 },
+		])
+	})
+
+	it('preserves undefined, NaN, and signed-zero identity with Object.is', () => {
+		expect(
+			door.computeSequenceDiff([undefined, Number.NaN, -0], [undefined, Number.NaN, 0]),
+		).toEqual([
+			{ operation: 'keep', value: undefined, before: 0, after: 0 },
+			{ operation: 'keep', value: Number.NaN, before: 1, after: 1 },
+			{ operation: 'delete', value: -0, before: 2 },
+			{ operation: 'insert', value: 0, after: 2 },
+		])
+	})
+
+	it('matches optimal edit distance and reconstructs 120 seeded random sequence pairs', () => {
+		const alphabet = ['a', 'b', 'c', 'd']
+		const seed = { value: 0x51a7c0de }
+		const failures: string[] = []
+		for (let trial = 0; trial < 120; trial++) {
+			seed.value = (Math.imul(seed.value, 1664525) + 1013904223) >>> 0
+			const n = seed.value % 10
+			seed.value = (Math.imul(seed.value, 1664525) + 1013904223) >>> 0
+			const m = seed.value % 10
+			const before: string[] = []
+			for (let i = 0; i < n; i++) {
+				seed.value = (Math.imul(seed.value, 1664525) + 1013904223) >>> 0
+				before.push(alphabet[seed.value % alphabet.length] ?? 'a')
+			}
+			const after: string[] = []
+			for (let j = 0; j < m; j++) {
+				seed.value = (Math.imul(seed.value, 1664525) + 1013904223) >>> 0
+				after.push(alphabet[seed.value % alphabet.length] ?? 'a')
+			}
+			const dp = Array.from({ length: n + 1 }, () => new Int32Array(m + 1))
+			for (let i = 0; i <= n; i++) dp[i]?.set([i], 0)
+			for (let j = 0; j <= m; j++) dp[0]?.set([j], j)
+			for (let i = 1; i <= n; i++) {
+				for (let j = 1; j <= m; j++) {
+					const row = dp[i]
+					const prevRow = dp[i - 1]
+					const best =
+						before[i - 1] === after[j - 1]
+							? (prevRow?.[j - 1] ?? 0)
+							: 1 + Math.min(prevRow?.[j] ?? 0, row?.[j - 1] ?? 0)
+					row?.set([best], j)
+				}
+			}
+			const expectedCost = dp[n]?.[m] ?? 0
+			const edits = door.computeSequenceDiff(before, after)
+			const rebuiltBefore = edits
+				.filter((edit) => edit.operation !== 'insert')
+				.map((edit) => edit.value)
+			const rebuiltAfter = edits
+				.filter((edit) => edit.operation !== 'delete')
+				.map((edit) => edit.value)
+			const actualCost = edits.filter((edit) => edit.operation !== 'keep').length
+			const mismatch =
+				actualCost !== expectedCost ||
+				rebuiltBefore.join('') !== before.join('') ||
+				rebuiltAfter.join('') !== after.join('')
+			failures.push(
+				...(mismatch
+					? [
+							`trial=${trial} cost=${actualCost}/${expectedCost} ${before.join('')}->${after.join('')}`,
+						]
+					: []),
+			)
+		}
+
+		expect(failures).toEqual([])
+	})
+
+	it('refuses sparse arrays and non-function equals predicates', () => {
+		const sparse: string[] = []
+		sparse[1] = 'x'
+
+		expect(captureContractError(() => door.computeSequenceDiff(sparse, [])).code).toBe('structure')
+		expect(
+			captureContractError(() =>
+				Reflect.apply(door.computeSequenceDiff, undefined, [['a'], ['a'], 'nope']),
+			).code,
+		).toBe('structure')
+	})
+})
+
+describe('truncateValue', () => {
+	it('returns the exact strict JSON value when it already fits inside the limit', () => {
+		const payload = { alpha: 1, beta: ['x', 'y'] }
+		const result = door.truncateValue(payload, { limit: 200, entries: 1 })
+		expect(result).toEqual(payload)
+		expect(JSON.parse(JSON.stringify(result))).toEqual(payload)
+	})
+
+	it('keeps valid JSON, root key skeleton, leading array entries, and explicit string counts', () => {
+		const payload = {
+			title: 'abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789',
+			values: [1, 2, 3, 4, 5, 6, 7, 8],
+			nested: { deep: { deeper: { leaf: 'payload' } } },
+		}
+		const result = door.truncateValue(payload, { limit: 150, depth: 2, entries: 2, text: 10 })
+		const serialized = JSON.stringify(result)
+
+		expect(serialized.length).toBeLessThanOrEqual(150)
+		expect(Object.keys(Object(result))).toEqual(['title', 'values', 'nested'])
+		expect(JSON.parse(serialized)).toEqual({
+			title: { $length: 72, $omitted: 62, value: 'abcdefghij' },
+			values: [1, 2, { $omitted: 6, $length: 8 }],
+			nested: { deep: { $omitted: 1, $length: 1 } },
+		})
+	})
+
+	it('avoids splitting surrogate pairs when clipping strings in renderValueOutline', () => {
+		const outlined = door.renderValueOutline('a😀b', 2, 2, 2)
+		expect(outlined).toEqual({ $length: 4, $omitted: 3, value: 'a' })
+	})
+
+	it('slices a selected path and honors a custom measure function', () => {
+		const payload = {
+			section: {
+				rows: [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120],
+			},
+		}
+		const result = door.truncateValue(payload, {
+			path: ['section', 'rows'],
+			limit: 74,
+			entries: 2,
+			measure: (chunk) => chunk.length * 2,
+		})
+
+		expect(JSON.stringify(result).length * 2).toBeLessThanOrEqual(74)
+		expect(result).toEqual([10, 20, { $omitted: 10, $length: 12 }])
+	})
+
+	it('falls back to bare root keys when even the compact outline exceeds a tiny limit', () => {
+		const payload = {
+			alpha: 'abcdefghijklmnopqrstuvwxyz',
+			beta: [1, 2, 3, 4, 5],
+		}
+		const result = door.truncateValue(payload, { limit: 5 })
+
+		expect(result).toEqual({ alpha: null, beta: null })
+		expect(JSON.parse(JSON.stringify(result))).toEqual({ alpha: null, beta: null })
+	})
+
+	it('rejects invalid paths, unsafe segments, bad measure outputs, and non-strict JSON', () => {
+		expect(
+			captureContractError(() => door.truncateValue({ a: 1 }, { path: ['missing'] })).code,
+		).toBe('structure')
+		expect(
+			captureContractError(() => door.truncateValue({ a: 1 }, { path: ['__proto__'] })).code,
+		).toBe('structure')
+		expect(
+			captureContractError(() => door.truncateValue({ a: 1 }, { path: ['a', 'b'] })).code,
+		).toBe('structure')
+		expect(captureContractError(() => door.truncateValue([1], { path: ['5'] })).code).toBe(
+			'structure',
+		)
+		expect(
+			captureContractError(() => door.truncateValue({ a: 1 }, { limit: 10, measure: () => -1 }))
+				.code,
+		).toBe('bound')
+		expect(captureContractError(() => door.truncateValue(Number.NaN, { limit: 10 })).code).toBe(
+			'bound',
+		)
+		expect(captureContractError(() => door.truncateValue({ a: 1 }, { limit: -1 })).code).toBe(
+			'bound',
+		)
+	})
+})

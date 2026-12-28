@@ -45,8 +45,12 @@ import type {
 	Result,
 	SampleMemo,
 	SchemaFormat,
+	SequenceEdit,
+	SequenceEditOperation,
 	StringShape,
 	Success,
+	TruncateValueOptions,
+	ValueDelta,
 } from './types.js'
 import {
 	CLONE_NODE_LIMIT,
@@ -75,6 +79,7 @@ import {
 	isFunction,
 	isInteger,
 	isMap,
+	isNonNegativeInteger,
 	isNumber,
 	isObject,
 	isRecord,
@@ -5493,4 +5498,1489 @@ export function pickDefined<T extends object>(source: T | undefined): DefinedPic
 	}
 	INTRINSICS.freeze(outcome.value)
 	return outcome.value
+}
+
+// === Value diff, sequence diff, and structural JSON outlining
+
+/**
+ * Normalizes a {@link FieldPath} into a frozen string array and optionally refuses prototype keys.
+ *
+ * @remarks
+ * A string path becomes a one-segment array without splitting on `.`. When `refuseUnsafe` is
+ * true, `'__proto__'`, `'constructor'`, and `'prototype'` throw a `structure`
+ * {@link ContractError}.
+ *
+ * @param path - The candidate field path
+ * @param door - The calling door name used in error messages
+ * @param refuseUnsafe - Whether to reject prototype-related segment names
+ * @returns A frozen array of path segments
+ * @throws {ContractError} When the path is malformed, unreadable, or holds a refused segment
+ *
+ * @example
+ * ```ts
+ * readValidatedPath(['items', '0'], 'truncateValue', true) // ['items', '0']
+ * ```
+ */
+export function readValidatedPath(
+	path: unknown,
+	door: string,
+	refuseUnsafe: boolean,
+): readonly string[] {
+	if (isString(path)) {
+		if (refuseUnsafe && (path === '__proto__' || path === 'constructor' || path === 'prototype')) {
+			throw new ContractError(`${door}: unsafe path segment ${preview(path)}`, {
+				code: 'structure',
+				context: { path: [path], received: preview(path) },
+			})
+		}
+		const single: string[] = [path]
+		INTRINSICS.freeze(single)
+		return single
+	}
+	if (!isArray(path)) {
+		throw new ContractError(`${door}: path must be a string or string array`, {
+			code: 'structure',
+			context: { received: preview(path) },
+		})
+	}
+	const read = readArrayEntries(path)
+	if (isFailure(read)) {
+		throw new ContractError(`${door}: path could not be read`, {
+			code: 'structure',
+			cause: read.error,
+		})
+	}
+	if (!read.value.dense || !read.value.exact) {
+		throw new ContractError(`${door}: path must be a dense exact string array`, {
+			code: 'structure',
+			context: { received: preview(path) },
+		})
+	}
+	const segments: string[] = []
+	for (let index = 0; index < read.value.entries.length; index++) {
+		const segment = read.value.entries[index]
+		if (!isString(segment)) {
+			throw new ContractError(`${door}: path segment must be a string`, {
+				code: 'structure',
+				context: { received: preview(segment) },
+			})
+		}
+		if (
+			refuseUnsafe &&
+			(segment === '__proto__' || segment === 'constructor' || segment === 'prototype')
+		) {
+			throw new ContractError(`${door}: unsafe path segment ${preview(segment)}`, {
+				code: 'structure',
+				context: { path: segments, received: preview(segment) },
+			})
+		}
+		segments[segments.length] = segment
+	}
+	INTRINSICS.freeze(segments)
+	return segments
+}
+
+/**
+ * Parses a canonical non-negative integer array index segment, or `undefined`.
+ *
+ * @param segment - The path segment to inspect
+ * @returns The parsed array index when canonical, otherwise `undefined`
+ *
+ * @example
+ * ```ts
+ * parseIndexSegment('12') // 12
+ * parseIndexSegment('01') // undefined
+ * ```
+ */
+export function parseIndexSegment(segment: string): number | undefined {
+	if (segment.length === 0) return undefined
+	const value = INTRINSICS.numeric(segment)
+	if (!isNonNegativeInteger(value)) return undefined
+	return INTRINSICS.text(value) === segment ? value : undefined
+}
+
+/**
+ * Compares two delta paths lexicographically, ordering canonical index segments numerically.
+ *
+ * @param left - The first path segment list
+ * @param right - The second path segment list
+ * @returns Negative, zero, or positive ordering number
+ *
+ * @example
+ * ```ts
+ * compareDeltaPaths(['2'], ['10']) // -8
+ * ```
+ */
+export function compareDeltaPaths(left: readonly string[], right: readonly string[]): number {
+	const shared = INTRINSICS.min(left.length, right.length)
+	for (let index = 0; index < shared; index++) {
+		const a = left[index] ?? ''
+		const b = right[index] ?? ''
+		if (a === b) continue
+		const leftIndex = parseIndexSegment(a)
+		const rightIndex = parseIndexSegment(b)
+		if (leftIndex !== undefined && rightIndex !== undefined) return leftIndex - rightIndex
+		return a < b ? -1 : 1
+	}
+	return left.length - right.length
+}
+
+/**
+ * Validates and snapshots a strict acyclic finite non-negative-zero JSON tree.
+ *
+ * @remarks
+ * Rejects `NaN`, `±Infinity`, `-0`, cycles, sparse or inexact arrays, symbol keys, accessors,
+ * non-enumerable keys, and non-plain objects fail-closed with a coded {@link ContractError}.
+ * Plain records are rebuilt with null prototypes and defined own data descriptors so keys such
+ * as `'__proto__'` never touch any prototype chain.
+ *
+ * @param value - The value to validate and snapshot
+ * @param door - The calling door name used in error messages
+ * @returns An owned strict JSON tree
+ * @throws {ContractError} When the value is unreadable or outside strict acyclic JSON
+ *
+ * @example
+ * ```ts
+ * snapshotStrictJSON({ a: [1, true] }, 'computeValueDiff') // { a: [1, true] }
+ * ```
+ */
+export function snapshotStrictJSON(value: unknown, door: string): JSONValue {
+	if (value === null || isString(value) || isBoolean(value)) return value
+	if (isNumber(value)) {
+		if (!isFiniteNumber(value) || INTRINSICS.same(value, -0)) {
+			throw new ContractError(`${door}: number must be finite and not -0`, {
+				code: 'bound',
+				context: { received: preview(value) },
+			})
+		}
+		return value
+	}
+	if (!isObject(value)) {
+		throw new ContractError(`${door}: value is not strict JSON`, {
+			code: 'structure',
+			context: { received: preview(value) },
+		})
+	}
+	const ancestors = new INTRINSICS.weakSet<object>()
+	const stats = { nodes: 0 }
+	const rootHolder: { value: JSONValue } = { value: null }
+	const stack: Array<
+		| {
+				readonly step: 'enter'
+				readonly source: unknown
+				readonly depth: number
+				readonly path: readonly string[]
+				readonly destination:
+					| { readonly slot: 'root' }
+					| { readonly slot: 'array'; readonly container: JSONValue[]; readonly index: number }
+					| {
+							readonly slot: 'record'
+							readonly container: Record<string, JSONValue>
+							readonly key: string
+					  }
+		  }
+		| { readonly step: 'exit'; readonly source: object }
+	> = [{ step: 'enter', source: value, depth: 0, path: [], destination: { slot: 'root' } }]
+	while (stack.length > 0) {
+		const frame = stack[stack.length - 1]
+		stack.length -= 1
+		if (frame === undefined) continue
+		if (frame.step === 'exit') {
+			omitVisited(ancestors, frame.source)
+			continue
+		}
+		stats.nodes += 1
+		if (stats.nodes > CLONE_NODE_LIMIT) {
+			throw new ContractError(`${door}: JSON node count exceeded ${CLONE_NODE_LIMIT}`, {
+				code: 'clone',
+				context: { path: frame.path, limit: CLONE_NODE_LIMIT },
+			})
+		}
+		const current = frame.source
+		const destination = frame.destination
+		if (current === null || isString(current) || isBoolean(current)) {
+			if (destination.slot === 'root') rootHolder.value = current
+			else if (destination.slot === 'array') destination.container[destination.index] = current
+			else {
+				const descriptor = {
+					__proto__: null,
+					value: current,
+					enumerable: true,
+					configurable: true,
+					writable: true,
+				}
+				INTRINSICS.define(destination.container, destination.key, descriptor)
+			}
+			continue
+		}
+		if (isNumber(current)) {
+			if (!isFiniteNumber(current) || INTRINSICS.same(current, -0)) {
+				throw new ContractError(`${door}: number must be finite and not -0`, {
+					code: 'bound',
+					context: { path: frame.path, received: preview(current) },
+				})
+			}
+			if (destination.slot === 'root') rootHolder.value = current
+			else if (destination.slot === 'array') destination.container[destination.index] = current
+			else {
+				const descriptor = {
+					__proto__: null,
+					value: current,
+					enumerable: true,
+					configurable: true,
+					writable: true,
+				}
+				INTRINSICS.define(destination.container, destination.key, descriptor)
+			}
+			continue
+		}
+		if (!isObject(current)) {
+			throw new ContractError(`${door}: value is not strict JSON`, {
+				code: 'structure',
+				context: { path: frame.path, received: preview(current) },
+			})
+		}
+		if (frame.depth >= GUARD_DEPTH_LIMIT) {
+			throw new ContractError(`${door}: JSON nesting exceeded ${GUARD_DEPTH_LIMIT}`, {
+				code: 'depth',
+				context: { path: frame.path, limit: GUARD_DEPTH_LIMIT },
+			})
+		}
+		if (matchesVisited(ancestors, current)) {
+			throw new ContractError(`${door}: JSON value contains a cycle`, {
+				code: 'cycle',
+				context: { path: frame.path },
+			})
+		}
+		if (isArray(current)) {
+			const read = readArrayEntries(current)
+			if (isFailure(read)) {
+				throw new ContractError(`${door}: array could not be read`, {
+					code: 'structure',
+					cause: read.error,
+					context: { path: frame.path },
+				})
+			}
+			if (!read.value.dense || !read.value.exact) {
+				throw new ContractError(`${door}: array must be dense and exact`, {
+					code: 'structure',
+					context: { path: frame.path, received: preview(current) },
+				})
+			}
+			const copy: JSONValue[] = new INTRINSICS.list(read.value.entries.length)
+			if (destination.slot === 'root') rootHolder.value = copy
+			else if (destination.slot === 'array') destination.container[destination.index] = copy
+			else {
+				const descriptor = {
+					__proto__: null,
+					value: copy,
+					enumerable: true,
+					configurable: true,
+					writable: true,
+				}
+				INTRINSICS.define(destination.container, destination.key, descriptor)
+			}
+			admitVisited(ancestors, current)
+			stack[stack.length] = { step: 'exit', source: current }
+			for (let offset = 0; offset < read.value.entries.length; offset++) {
+				const index = read.value.entries.length - 1 - offset
+				stack[stack.length] = {
+					step: 'enter',
+					source: read.value.entries[index],
+					depth: frame.depth + 1,
+					path: buildChildPath(frame.path, INTRINSICS.text(index)),
+					destination: { slot: 'array', container: copy, index },
+				}
+			}
+			continue
+		}
+		if (!matchesRecordBrand(current)) {
+			throw new ContractError(`${door}: object must be a plain record`, {
+				code: 'structure',
+				context: { path: frame.path, received: preview(current) },
+			})
+		}
+		const ownKeys = INTRINSICS.reflect.members(current)
+		const copy: Record<string, JSONValue> = INTRINSICS.create(null)
+		if (destination.slot === 'root') rootHolder.value = copy
+		else if (destination.slot === 'array') destination.container[destination.index] = copy
+		else {
+			const descriptor = {
+				__proto__: null,
+				value: copy,
+				enumerable: true,
+				configurable: true,
+				writable: true,
+			}
+			INTRINSICS.define(destination.container, destination.key, descriptor)
+		}
+		admitVisited(ancestors, current)
+		stack[stack.length] = { step: 'exit', source: current }
+		for (let offset = 0; offset < ownKeys.length; offset++) {
+			const key = ownKeys[ownKeys.length - 1 - offset]
+			if (!isString(key)) {
+				throw new ContractError(`${door}: object contains a symbol key`, {
+					code: 'structure',
+					context: { path: frame.path, received: preview(key) },
+				})
+			}
+			const descriptor = INTRINSICS.describe(current, key)
+			if (
+				descriptor === undefined ||
+				!INTRINSICS.own(descriptor, 'value') ||
+				descriptor.enumerable !== true
+			) {
+				throw new ContractError(`${door}: object property must be enumerable own data`, {
+					code: 'structure',
+					context: { path: buildChildPath(frame.path, key) },
+				})
+			}
+			stack[stack.length] = {
+				step: 'enter',
+				source: descriptor.value,
+				depth: frame.depth + 1,
+				path: buildChildPath(frame.path, key),
+				destination: { slot: 'record', container: copy, key },
+			}
+		}
+	}
+	return rootHolder.value
+}
+
+/**
+ * Computes a key-order-invariant recursive delta between two strict JSON values.
+ *
+ * @remarks
+ * Rejects `NaN`, `±Infinity`, `-0`, cycles, sparse or inexact arrays, symbol keys, accessors,
+ * and non-plain objects fail-closed with a coded {@link ContractError}. Reuses
+ * {@link canonicalStringify} to skip equal subtrees and {@link sortValues} to align object keys.
+ *
+ * @param before - The source JSON value
+ * @param after - The target JSON value
+ * @returns Frozen ordered {@link ValueDelta} entries transforming `before` into `after`
+ * @throws {ContractError} When either input is unreadable or outside strict acyclic JSON
+ *
+ * @example
+ * ```ts
+ * computeValueDiff({ b: 1, a: 2 }, { a: 2, b: 1 }) // []
+ * computeValueDiff({ a: 1 }, { a: 2 }) // [{ path: ['a'], operation: 'replace', before: 1, after: 2 }]
+ * ```
+ */
+export function computeValueDiff(before: unknown, after: unknown): readonly ValueDelta[] {
+	return contain(() => {
+		const leftRoot = snapshotStrictJSON(before, 'computeValueDiff')
+		const rightRoot = snapshotStrictJSON(after, 'computeValueDiff')
+		const deltas: ValueDelta[] = []
+		const stack: Array<{
+			readonly left: JSONValue
+			readonly right: JSONValue
+			readonly path: readonly string[]
+		}> = [{ left: leftRoot, right: rightRoot, path: [] }]
+		while (stack.length > 0) {
+			const frame = stack[stack.length - 1]
+			stack.length -= 1
+			if (frame === undefined) continue
+			if (canonicalStringify(frame.left) === canonicalStringify(frame.right)) continue
+			if (isArray(frame.left) && isArray(frame.right)) {
+				const shared = INTRINSICS.min(frame.left.length, frame.right.length)
+				for (let index = frame.right.length - 1; index >= shared; index--) {
+					const entryPath = buildChildPath(frame.path, INTRINSICS.text(index))
+					INTRINSICS.freeze(entryPath)
+					const entry: ValueDelta = {
+						path: entryPath,
+						operation: 'add',
+						after: frame.right[index],
+					}
+					INTRINSICS.freeze(entry)
+					deltas[deltas.length] = entry
+				}
+				for (let index = frame.left.length - 1; index >= shared; index--) {
+					const entryPath = buildChildPath(frame.path, INTRINSICS.text(index))
+					INTRINSICS.freeze(entryPath)
+					const entry: ValueDelta = {
+						path: entryPath,
+						operation: 'remove',
+						before: frame.left[index],
+					}
+					INTRINSICS.freeze(entry)
+					deltas[deltas.length] = entry
+				}
+				for (let index = shared - 1; index >= 0; index--) {
+					const leftEntry = frame.left[index]
+					const rightEntry = frame.right[index]
+					if (leftEntry === undefined || rightEntry === undefined) continue
+					stack[stack.length] = {
+						left: leftEntry,
+						right: rightEntry,
+						path: buildChildPath(frame.path, INTRINSICS.text(index)),
+					}
+				}
+				continue
+			}
+			if (
+				isObject(frame.left) &&
+				isObject(frame.right) &&
+				!isArray(frame.left) &&
+				!isArray(frame.right)
+			) {
+				const leftRecord: Record<string, JSONValue> = frame.left
+				const rightRecord: Record<string, JSONValue> = frame.right
+				const seen = new INTRINSICS.set<string>()
+				const combined: string[] = []
+				const leftKeys = INTRINSICS.keys(leftRecord)
+				const rightKeys = INTRINSICS.keys(rightRecord)
+				for (let index = 0; index < leftKeys.length; index++) {
+					const key = leftKeys[index]
+					if (key === undefined || matchesMember(seen, key)) continue
+					admitMember(seen, key)
+					combined[combined.length] = key
+				}
+				for (let index = 0; index < rightKeys.length; index++) {
+					const key = rightKeys[index]
+					if (key === undefined || matchesMember(seen, key)) continue
+					admitMember(seen, key)
+					combined[combined.length] = key
+				}
+				const ordered = sortValues(combined)
+				for (let offset = 0; offset < ordered.length; offset++) {
+					const key = ordered[ordered.length - 1 - offset]
+					if (key === undefined) continue
+					const hasLeft = INTRINSICS.own(leftRecord, key)
+					const hasRight = INTRINSICS.own(rightRecord, key)
+					const childPath = buildChildPath(frame.path, key)
+					if (hasLeft && hasRight) {
+						const leftValue = leftRecord[key]
+						const rightValue = rightRecord[key]
+						if (leftValue !== undefined && rightValue !== undefined) {
+							stack[stack.length] = { left: leftValue, right: rightValue, path: childPath }
+						}
+					} else if (hasRight) {
+						INTRINSICS.freeze(childPath)
+						const entry: ValueDelta = {
+							path: childPath,
+							operation: 'add',
+							after: rightRecord[key],
+						}
+						INTRINSICS.freeze(entry)
+						deltas[deltas.length] = entry
+					} else if (hasLeft) {
+						INTRINSICS.freeze(childPath)
+						const entry: ValueDelta = {
+							path: childPath,
+							operation: 'remove',
+							before: leftRecord[key],
+						}
+						INTRINSICS.freeze(entry)
+						deltas[deltas.length] = entry
+					}
+				}
+				continue
+			}
+			const targetPath =
+				frame.path.length === 0
+					? []
+					: buildChildPath(
+							INTRINSICS.from(
+								iterateIndices(() => frame.path.length - 1),
+								(index) => frame.path[index] ?? '',
+							),
+							frame.path[frame.path.length - 1] ?? '',
+						)
+			INTRINSICS.freeze(targetPath)
+			const entry: ValueDelta = {
+				path: targetPath,
+				operation: 'replace',
+				before: frame.left,
+				after: frame.right,
+			}
+			INTRINSICS.freeze(entry)
+			deltas[deltas.length] = entry
+		}
+		INTRINSICS.reflect.apply(INTRINSICS.order, deltas, [
+			(left: ValueDelta, right: ValueDelta) => {
+				const leftPath = isString(left.path) ? [left.path] : left.path
+				const rightPath = isString(right.path) ? [right.path] : right.path
+				return compareDeltaPaths(leftPath, rightPath)
+			},
+		])
+		INTRINSICS.freeze(deltas)
+		return deltas
+	}, 'computeValueDiff')
+}
+
+/**
+ * Applies a list of {@link ValueDelta} patches to a strict JSON value.
+ *
+ * @remarks
+ * Validates the root value, every delta shape, every path segment (refusing `'__proto__'`,
+ * `'constructor'`, and `'prototype'`), and every `before`/`after` payload fail-closed.
+ * Applies `'replace'` operations first, `'remove'` operations deepest-first with array indices
+ * descending, and `'add'` operations shallowest-first with array indices ascending so
+ * {@link computeValueDiff} output always round-trips exactly.
+ *
+ * @param value - The source JSON value
+ * @param deltas - The {@link ValueDelta} entries to apply
+ * @returns The patched strict JSON snapshot
+ * @throws {ContractError} When the value, a delta, a path segment, or a precondition is invalid
+ *
+ * @example
+ * ```ts
+ * const next = applyValueDiff({ a: 1 }, computeValueDiff({ a: 1 }, { a: 2, b: 3 }))
+ * next // { a: 2, b: 3 }
+ * ```
+ */
+export function applyValueDiff(value: unknown, deltas: readonly ValueDelta[]): JSONValue {
+	return contain(() => {
+		const state: { root: JSONValue } = {
+			root: snapshotStrictJSON(value, 'applyValueDiff'),
+		}
+		const read = readArrayEntries(deltas)
+		if (isFailure(read)) {
+			throw new ContractError('applyValueDiff: deltas could not be read', {
+				code: 'structure',
+				cause: read.error,
+			})
+		}
+		if (!read.value.dense || !read.value.exact) {
+			throw new ContractError('applyValueDiff: deltas must be a dense exact array', {
+				code: 'structure',
+				context: { received: preview(deltas) },
+			})
+		}
+		const replacements: Array<{
+			readonly segments: readonly string[]
+			readonly hasBefore: boolean
+			readonly before: JSONValue
+			readonly after: JSONValue
+		}> = []
+		const removals: Array<{
+			readonly segments: readonly string[]
+			readonly hasBefore: boolean
+			readonly before: JSONValue
+		}> = []
+		const additions: Array<{
+			readonly segments: readonly string[]
+			readonly after: JSONValue
+		}> = []
+		for (let index = 0; index < read.value.entries.length; index++) {
+			const raw: unknown = read.value.entries[index]
+			if (!isRecord(raw)) {
+				throw new ContractError('applyValueDiff: delta entry must be a plain record', {
+					code: 'structure',
+					context: { received: preview(raw) },
+				})
+			}
+			if (!INTRINSICS.own(raw, 'operation') || !INTRINSICS.own(raw, 'path')) {
+				throw new ContractError('applyValueDiff: delta entry must declare path and operation', {
+					code: 'structure',
+					context: { received: preview(raw) },
+				})
+			}
+			const segments = readValidatedPath(raw.path, 'applyValueDiff', true)
+			const operation = raw.operation
+			const hasBefore = INTRINSICS.own(raw, 'before')
+			const beforeValue: JSONValue = hasBefore
+				? snapshotStrictJSON(raw.before, 'applyValueDiff')
+				: null
+			if (operation === 'replace') {
+				if (!INTRINSICS.own(raw, 'after')) {
+					throw new ContractError('applyValueDiff: replace delta must declare after', {
+						code: 'structure',
+						context: { path: segments },
+					})
+				}
+				replacements[replacements.length] = {
+					segments,
+					hasBefore,
+					before: beforeValue,
+					after: snapshotStrictJSON(raw.after, 'applyValueDiff'),
+				}
+			} else if (operation === 'remove') {
+				if (segments.length === 0) {
+					throw new ContractError('applyValueDiff: cannot remove the root value', {
+						code: 'structure',
+					})
+				}
+				removals[removals.length] = { segments, hasBefore, before: beforeValue }
+			} else if (operation === 'add') {
+				if (segments.length === 0) {
+					throw new ContractError('applyValueDiff: cannot add at the root path', {
+						code: 'structure',
+					})
+				}
+				if (!INTRINSICS.own(raw, 'after')) {
+					throw new ContractError('applyValueDiff: add delta must declare after', {
+						code: 'structure',
+						context: { path: segments },
+					})
+				}
+				additions[additions.length] = {
+					segments,
+					after: snapshotStrictJSON(raw.after, 'applyValueDiff'),
+				}
+			} else {
+				throw new ContractError('applyValueDiff: unknown delta operation', {
+					code: 'structure',
+					context: { path: segments, received: preview(operation) },
+				})
+			}
+		}
+		for (let index = 0; index < replacements.length; index++) {
+			const entry = replacements[index]
+			if (entry === undefined) continue
+			if (entry.segments.length === 0) {
+				if (
+					entry.hasBefore &&
+					canonicalStringify(state.root) !== canonicalStringify(entry.before)
+				) {
+					throw new ContractError('applyValueDiff: root before value mismatch', {
+						code: 'structure',
+					})
+				}
+				state.root = entry.after
+				continue
+			}
+			const cursor: { node: unknown } = { node: state.root }
+			for (let step = 0; step < entry.segments.length - 1; step++) {
+				const key = entry.segments[step] ?? ''
+				if (isArray(cursor.node)) {
+					const numeric = parseIndexSegment(key)
+					if (numeric === undefined || numeric >= cursor.node.length) {
+						throw new ContractError('applyValueDiff: delta array path out of bounds', {
+							code: 'structure',
+							context: { path: entry.segments },
+						})
+					}
+					cursor.node = cursor.node[numeric]
+				} else if (isRecord(cursor.node)) {
+					if (!INTRINSICS.own(cursor.node, key)) {
+						throw new ContractError('applyValueDiff: delta object path absent', {
+							code: 'structure',
+							context: { path: entry.segments },
+						})
+					}
+					cursor.node = cursor.node[key]
+				} else {
+					throw new ContractError('applyValueDiff: delta path traverses a non-container', {
+						code: 'structure',
+						context: { path: entry.segments },
+					})
+				}
+			}
+			const leaf = entry.segments[entry.segments.length - 1] ?? ''
+			if (INTRINSICS.array(cursor.node)) {
+				const numeric = parseIndexSegment(leaf)
+				if (numeric === undefined || numeric >= cursor.node.length) {
+					throw new ContractError('applyValueDiff: replace index out of bounds', {
+						code: 'structure',
+						context: { path: entry.segments },
+					})
+				}
+				if (
+					entry.hasBefore &&
+					canonicalStringify(cursor.node[numeric]) !== canonicalStringify(entry.before)
+				) {
+					throw new ContractError('applyValueDiff: replace before value mismatch', {
+						code: 'structure',
+						context: { path: entry.segments },
+					})
+				}
+				cursor.node[numeric] = entry.after
+			} else if (isRecord(cursor.node)) {
+				if (!INTRINSICS.own(cursor.node, leaf)) {
+					throw new ContractError('applyValueDiff: replace key absent', {
+						code: 'structure',
+						context: { path: entry.segments },
+					})
+				}
+				if (
+					entry.hasBefore &&
+					canonicalStringify(cursor.node[leaf]) !== canonicalStringify(entry.before)
+				) {
+					throw new ContractError('applyValueDiff: replace before value mismatch', {
+						code: 'structure',
+						context: { path: entry.segments },
+					})
+				}
+				const descriptor = {
+					__proto__: null,
+					value: entry.after,
+					enumerable: true,
+					configurable: true,
+					writable: true,
+				}
+				INTRINSICS.define(cursor.node, leaf, descriptor)
+			} else {
+				throw new ContractError('applyValueDiff: replace parent is not a container', {
+					code: 'structure',
+					context: { path: entry.segments },
+				})
+			}
+		}
+		INTRINSICS.reflect.apply(INTRINSICS.order, removals, [
+			(
+				left: { readonly segments: readonly string[] },
+				right: { readonly segments: readonly string[] },
+			) => {
+				if (left.segments.length !== right.segments.length) {
+					return right.segments.length - left.segments.length
+				}
+				return compareDeltaPaths(right.segments, left.segments)
+			},
+		])
+		for (let index = 0; index < removals.length; index++) {
+			const entry = removals[index]
+			if (entry === undefined) continue
+			const cursor: { node: unknown } = { node: state.root }
+			for (let step = 0; step < entry.segments.length - 1; step++) {
+				const key = entry.segments[step] ?? ''
+				if (isArray(cursor.node)) {
+					const numeric = parseIndexSegment(key)
+					if (numeric === undefined || numeric >= cursor.node.length) {
+						throw new ContractError('applyValueDiff: delta array path out of bounds', {
+							code: 'structure',
+							context: { path: entry.segments },
+						})
+					}
+					cursor.node = cursor.node[numeric]
+				} else if (isRecord(cursor.node)) {
+					if (!INTRINSICS.own(cursor.node, key)) {
+						throw new ContractError('applyValueDiff: delta object path absent', {
+							code: 'structure',
+							context: { path: entry.segments },
+						})
+					}
+					cursor.node = cursor.node[key]
+				} else {
+					throw new ContractError('applyValueDiff: delta path traverses a non-container', {
+						code: 'structure',
+						context: { path: entry.segments },
+					})
+				}
+			}
+			const leaf = entry.segments[entry.segments.length - 1] ?? ''
+			if (INTRINSICS.array(cursor.node)) {
+				const numeric = parseIndexSegment(leaf)
+				if (numeric === undefined || numeric >= cursor.node.length) {
+					throw new ContractError('applyValueDiff: remove index out of bounds', {
+						code: 'structure',
+						context: { path: entry.segments },
+					})
+				}
+				if (
+					entry.hasBefore &&
+					canonicalStringify(cursor.node[numeric]) !== canonicalStringify(entry.before)
+				) {
+					throw new ContractError('applyValueDiff: remove before value mismatch', {
+						code: 'structure',
+						context: { path: entry.segments },
+					})
+				}
+				cursor.node.splice(numeric, 1)
+			} else if (isRecord(cursor.node)) {
+				if (!INTRINSICS.own(cursor.node, leaf)) {
+					throw new ContractError('applyValueDiff: remove key absent', {
+						code: 'structure',
+						context: { path: entry.segments },
+					})
+				}
+				if (
+					entry.hasBefore &&
+					canonicalStringify(cursor.node[leaf]) !== canonicalStringify(entry.before)
+				) {
+					throw new ContractError('applyValueDiff: remove before value mismatch', {
+						code: 'structure',
+						context: { path: entry.segments },
+					})
+				}
+				delete cursor.node[leaf]
+			} else {
+				throw new ContractError('applyValueDiff: remove parent is not a container', {
+					code: 'structure',
+					context: { path: entry.segments },
+				})
+			}
+		}
+		INTRINSICS.reflect.apply(INTRINSICS.order, additions, [
+			(
+				left: { readonly segments: readonly string[] },
+				right: { readonly segments: readonly string[] },
+			) => {
+				if (left.segments.length !== right.segments.length) {
+					return left.segments.length - right.segments.length
+				}
+				return compareDeltaPaths(left.segments, right.segments)
+			},
+		])
+		for (let index = 0; index < additions.length; index++) {
+			const entry = additions[index]
+			if (entry === undefined) continue
+			const cursor: { node: unknown } = { node: state.root }
+			for (let step = 0; step < entry.segments.length - 1; step++) {
+				const key = entry.segments[step] ?? ''
+				if (isArray(cursor.node)) {
+					const numeric = parseIndexSegment(key)
+					if (numeric === undefined || numeric >= cursor.node.length) {
+						throw new ContractError('applyValueDiff: delta array path out of bounds', {
+							code: 'structure',
+							context: { path: entry.segments },
+						})
+					}
+					cursor.node = cursor.node[numeric]
+				} else if (isRecord(cursor.node)) {
+					if (!INTRINSICS.own(cursor.node, key)) {
+						throw new ContractError('applyValueDiff: delta object path absent', {
+							code: 'structure',
+							context: { path: entry.segments },
+						})
+					}
+					cursor.node = cursor.node[key]
+				} else {
+					throw new ContractError('applyValueDiff: delta path traverses a non-container', {
+						code: 'structure',
+						context: { path: entry.segments },
+					})
+				}
+			}
+			const leaf = entry.segments[entry.segments.length - 1] ?? ''
+			if (INTRINSICS.array(cursor.node)) {
+				const numeric = parseIndexSegment(leaf)
+				if (numeric === undefined || numeric > cursor.node.length) {
+					throw new ContractError('applyValueDiff: add index out of bounds', {
+						code: 'structure',
+						context: { path: entry.segments },
+					})
+				}
+				cursor.node.splice(numeric, 0, entry.after)
+			} else if (isRecord(cursor.node)) {
+				if (INTRINSICS.own(cursor.node, leaf)) {
+					throw new ContractError('applyValueDiff: add key already present', {
+						code: 'structure',
+						context: { path: entry.segments },
+					})
+				}
+				const descriptor = {
+					__proto__: null,
+					value: entry.after,
+					enumerable: true,
+					configurable: true,
+					writable: true,
+				}
+				INTRINSICS.define(cursor.node, leaf, descriptor)
+			} else {
+				throw new ContractError('applyValueDiff: add parent is not a container', {
+					code: 'structure',
+					context: { path: entry.segments },
+				})
+			}
+		}
+		return state.root
+	}, 'applyValueDiff')
+}
+
+/**
+ * Computes an optimal edit script between two sequences using linear-space Myers `O(ND)`.
+ *
+ * @remarks
+ * Allocates two `Int32Array` frontier buffers sized to `O(N + M)` and executes iteratively on
+ * an explicit frame stack without recursion. Defaults equality to `Object.is`.
+ *
+ * @param before - The source sequence
+ * @param after - The target sequence
+ * @param equals - Optional element equality predicate
+ * @returns Frozen ordered {@link SequenceEdit} entries transforming `before` into `after`
+ * @throws {ContractError} When either sequence is unreadable or sparse, or `equals` is invalid
+ *
+ * @example
+ * ```ts
+ * computeSequenceDiff(['a', 'b'], ['a', 'c', 'b'])
+ * // keep 'a', insert 'c', keep 'b'
+ * ```
+ */
+export function computeSequenceDiff<T>(
+	before: readonly T[],
+	after: readonly T[],
+	equals?: (left: T, right: T) => boolean,
+): ReadonlyArray<SequenceEdit<T>> {
+	return contain(() => {
+		if (equals !== undefined && !isFunction(equals)) {
+			throw new ContractError('computeSequenceDiff: equals must be a function', {
+				code: 'structure',
+				context: { received: preview(equals) },
+			})
+		}
+		const leftRead = readArrayEntries(before)
+		if (isFailure(leftRead)) {
+			throw new ContractError('computeSequenceDiff: before could not be read', {
+				code: 'structure',
+				cause: leftRead.error,
+			})
+		}
+		const rightRead = readArrayEntries(after)
+		if (isFailure(rightRead)) {
+			throw new ContractError('computeSequenceDiff: after could not be read', {
+				code: 'structure',
+				cause: rightRead.error,
+			})
+		}
+		if (!leftRead.value.dense || !rightRead.value.dense) {
+			throw new ContractError('computeSequenceDiff: sequences must be dense arrays', {
+				code: 'structure',
+			})
+		}
+		const leftValues = leftRead.value.entries
+		const rightValues = rightRead.value.entries
+		const offset = INTRINSICS.ceil((leftValues.length + rightValues.length) / 2) + 2
+		const width = offset * 2 + 1
+		const forward = new INTRINSICS.int32Array(width)
+		const backward = new INTRINSICS.int32Array(width)
+		const plan: Array<{
+			readonly operation: SequenceEditOperation
+			readonly beforeIndex: number
+			readonly afterIndex: number
+		}> = []
+		const stack: Array<
+			| {
+					readonly step: 'solve'
+					readonly aStart: number
+					readonly aEnd: number
+					readonly bStart: number
+					readonly bEnd: number
+			  }
+			| {
+					readonly step: 'keep'
+					readonly aStart: number
+					readonly bStart: number
+					readonly count: number
+			  }
+			| {
+					readonly step: 'edit'
+					readonly operation: SequenceEditOperation
+					readonly beforeIndex: number
+					readonly afterIndex: number
+			  }
+		> = [
+			{
+				step: 'solve',
+				aStart: 0,
+				aEnd: leftValues.length,
+				bStart: 0,
+				bEnd: rightValues.length,
+			},
+		]
+		while (stack.length > 0) {
+			const task = stack[stack.length - 1]
+			stack.length -= 1
+			if (task === undefined) continue
+			if (task.step === 'keep') {
+				for (let index = 0; index < task.count; index++) {
+					plan[plan.length] = {
+						operation: 'keep',
+						beforeIndex: task.aStart + index,
+						afterIndex: task.bStart + index,
+					}
+				}
+				continue
+			}
+			if (task.step === 'edit') {
+				plan[plan.length] = {
+					operation: task.operation,
+					beforeIndex: task.beforeIndex,
+					afterIndex: task.afterIndex,
+				}
+				continue
+			}
+			const prefix = { count: 0 }
+			while (
+				task.aStart + prefix.count < task.aEnd &&
+				task.bStart + prefix.count < task.bEnd &&
+				(equals === undefined
+					? INTRINSICS.same(
+							leftValues[task.aStart + prefix.count],
+							rightValues[task.bStart + prefix.count],
+						)
+					: INTRINSICS.reflect.apply(equals, undefined, [
+							leftValues[task.aStart + prefix.count],
+							rightValues[task.bStart + prefix.count],
+						]) === true)
+			) {
+				prefix.count += 1
+			}
+			const aStart = task.aStart + prefix.count
+			const bStart = task.bStart + prefix.count
+			const suffix = { count: 0 }
+			while (
+				aStart < task.aEnd - suffix.count &&
+				bStart < task.bEnd - suffix.count &&
+				(equals === undefined
+					? INTRINSICS.same(
+							leftValues[task.aEnd - 1 - suffix.count],
+							rightValues[task.bEnd - 1 - suffix.count],
+						)
+					: INTRINSICS.reflect.apply(equals, undefined, [
+							leftValues[task.aEnd - 1 - suffix.count],
+							rightValues[task.bEnd - 1 - suffix.count],
+						]) === true)
+			) {
+				suffix.count += 1
+			}
+			const aEnd = task.aEnd - suffix.count
+			const bEnd = task.bEnd - suffix.count
+			if (suffix.count > 0) {
+				stack[stack.length] = { step: 'keep', aStart: aEnd, bStart: bEnd, count: suffix.count }
+			}
+			if (aStart === aEnd) {
+				for (let index = bEnd - 1; index >= bStart; index--) {
+					stack[stack.length] = {
+						step: 'edit',
+						operation: 'insert',
+						beforeIndex: aStart,
+						afterIndex: index,
+					}
+				}
+			} else if (bStart === bEnd) {
+				for (let index = aEnd - 1; index >= aStart; index--) {
+					stack[stack.length] = {
+						step: 'edit',
+						operation: 'delete',
+						beforeIndex: index,
+						afterIndex: bStart,
+					}
+				}
+			} else {
+				const n = aEnd - aStart
+				const m = bEnd - bStart
+				const delta = n - m
+				const odd = (delta & 1) !== 0
+				const maxSteps = INTRINSICS.ceil((n + m) / 2)
+				forward[offset + 1] = 0
+				backward[offset + 1] = 0
+				const hit: {
+					found: boolean
+					forwardHit: boolean
+					leftSplit: number
+					rightSplit: number
+					editOperation: SequenceEditOperation
+					editBefore: number
+					editAfter: number
+					snakeStartLeft: number
+					snakeStartRight: number
+					snakeLength: number
+					nextLeft: number
+					nextRight: number
+				} = {
+					found: false,
+					forwardHit: false,
+					leftSplit: aStart,
+					rightSplit: bStart,
+					editOperation: 'delete',
+					editBefore: aStart,
+					editAfter: bStart,
+					snakeStartLeft: aStart + 1,
+					snakeStartRight: bStart,
+					snakeLength: 0,
+					nextLeft: aStart + 1,
+					nextRight: bStart,
+				}
+				for (let step = 0; step <= maxSteps && !hit.found; step++) {
+					for (let diagonal = -step; diagonal <= step && !hit.found; diagonal += 2) {
+						const moveDown =
+							diagonal === -step ||
+							(diagonal !== step &&
+								(forward[offset + diagonal - 1] ?? 0) < (forward[offset + diagonal + 1] ?? 0))
+						const previousX = moveDown
+							? (forward[offset + diagonal + 1] ?? 0)
+							: (forward[offset + diagonal - 1] ?? 0)
+						const previousY = moveDown ? previousX - diagonal - 1 : previousX - diagonal + 1
+						const snakeX = moveDown ? previousX : previousX + 1
+						const snakeY = snakeX - diagonal
+						const run = { length: 0 }
+						while (
+							snakeX + run.length < n &&
+							snakeY + run.length < m &&
+							(equals === undefined
+								? INTRINSICS.same(
+										leftValues[aStart + snakeX + run.length],
+										rightValues[bStart + snakeY + run.length],
+									)
+								: INTRINSICS.reflect.apply(equals, undefined, [
+										leftValues[aStart + snakeX + run.length],
+										rightValues[bStart + snakeY + run.length],
+									]) === true)
+						) {
+							run.length += 1
+						}
+						const endX = snakeX + run.length
+						const endY = snakeY + run.length
+						forward[offset + diagonal] = endX
+						if (odd) {
+							const reverseDiagonal = delta - diagonal
+							if (reverseDiagonal >= -(step - 1) && reverseDiagonal <= step - 1) {
+								const reverseX = n - (backward[offset + reverseDiagonal] ?? 0)
+								if (endX >= reverseX) {
+									hit.found = true
+									hit.forwardHit = true
+									hit.leftSplit = aStart + previousX
+									hit.rightSplit = bStart + previousY
+									hit.editOperation = moveDown ? 'insert' : 'delete'
+									hit.editBefore = aStart + previousX
+									hit.editAfter = bStart + previousY
+									hit.snakeStartLeft = aStart + snakeX
+									hit.snakeStartRight = bStart + snakeY
+									hit.snakeLength = run.length
+									hit.nextLeft = aStart + endX
+									hit.nextRight = bStart + endY
+								}
+							}
+						}
+					}
+					for (
+						let reverseDiagonal = -step;
+						reverseDiagonal <= step && !hit.found;
+						reverseDiagonal += 2
+					) {
+						const moveUp =
+							reverseDiagonal === -step ||
+							(reverseDiagonal !== step &&
+								(backward[offset + reverseDiagonal - 1] ?? 0) <
+									(backward[offset + reverseDiagonal + 1] ?? 0))
+						const previousU = moveUp
+							? (backward[offset + reverseDiagonal + 1] ?? 0)
+							: (backward[offset + reverseDiagonal - 1] ?? 0)
+						const previousV = moveUp
+							? previousU - reverseDiagonal - 1
+							: previousU - reverseDiagonal + 1
+						const snakeU = moveUp ? previousU : previousU + 1
+						const snakeV = snakeU - reverseDiagonal
+						const run = { length: 0 }
+						while (
+							snakeU + run.length < n &&
+							snakeV + run.length < m &&
+							(equals === undefined
+								? INTRINSICS.same(
+										leftValues[aEnd - 1 - snakeU - run.length],
+										rightValues[bEnd - 1 - snakeV - run.length],
+									)
+								: INTRINSICS.reflect.apply(equals, undefined, [
+										leftValues[aEnd - 1 - snakeU - run.length],
+										rightValues[bEnd - 1 - snakeV - run.length],
+									]) === true)
+						) {
+							run.length += 1
+						}
+						const endU = snakeU + run.length
+						const endV = snakeV + run.length
+						backward[offset + reverseDiagonal] = endU
+						if (!odd) {
+							const forwardDiagonal = delta - reverseDiagonal
+							if (forwardDiagonal >= -step && forwardDiagonal <= step) {
+								const forwardX = forward[offset + forwardDiagonal] ?? 0
+								if (forwardX >= n - endU) {
+									hit.found = true
+									hit.forwardHit = false
+									hit.leftSplit = aEnd - endU
+									hit.rightSplit = bEnd - endV
+									hit.editOperation = moveUp ? 'insert' : 'delete'
+									hit.editBefore = aEnd - snakeU
+									hit.editAfter = bEnd - snakeV
+									hit.snakeStartLeft = aEnd - endU
+									hit.snakeStartRight = bEnd - endV
+									hit.snakeLength = run.length
+									hit.nextLeft = aEnd - previousU
+									hit.nextRight = bEnd - previousV
+								}
+							}
+						}
+					}
+				}
+				stack[stack.length] = {
+					step: 'solve',
+					aStart: hit.nextLeft,
+					aEnd,
+					bStart: hit.nextRight,
+					bEnd,
+				}
+				if (hit.forwardHit) {
+					if (hit.snakeLength > 0) {
+						stack[stack.length] = {
+							step: 'keep',
+							aStart: hit.snakeStartLeft,
+							bStart: hit.snakeStartRight,
+							count: hit.snakeLength,
+						}
+					}
+					stack[stack.length] = {
+						step: 'edit',
+						operation: hit.editOperation,
+						beforeIndex: hit.editBefore,
+						afterIndex: hit.editAfter,
+					}
+				} else {
+					stack[stack.length] = {
+						step: 'edit',
+						operation: hit.editOperation,
+						beforeIndex: hit.editBefore,
+						afterIndex: hit.editAfter,
+					}
+					if (hit.snakeLength > 0) {
+						stack[stack.length] = {
+							step: 'keep',
+							aStart: hit.snakeStartLeft,
+							bStart: hit.snakeStartRight,
+							count: hit.snakeLength,
+						}
+					}
+				}
+				stack[stack.length] = {
+					step: 'solve',
+					aStart,
+					aEnd: hit.leftSplit,
+					bStart,
+					bEnd: hit.rightSplit,
+				}
+			}
+			if (prefix.count > 0) {
+				stack[stack.length] = {
+					step: 'keep',
+					aStart: task.aStart,
+					bStart: task.bStart,
+					count: prefix.count,
+				}
+			}
+		}
+		const beforeSlots = new INTRINSICS.map<number, number>()
+		const afterSlots = new INTRINSICS.map<number, number>()
+		for (let slot = 0; slot < plan.length; slot++) {
+			const step = plan[slot]
+			if (step === undefined) continue
+			if (step.operation === 'keep' || step.operation === 'delete') {
+				INTRINSICS.reflect.apply(INTRINSICS.store, beforeSlots, [step.beforeIndex, slot])
+			}
+			if (step.operation === 'insert') {
+				INTRINSICS.reflect.apply(INTRINSICS.store, afterSlots, [step.afterIndex, slot])
+			}
+		}
+		const edits: Array<SequenceEdit<T>> = new INTRINSICS.list(plan.length)
+		INTRINSICS.reflect.apply(INTRINSICS.each, before, [
+			(element: T, index: number) => {
+				const slot: number | undefined = INTRINSICS.reflect.apply(INTRINSICS.fetch, beforeSlots, [
+					index,
+				])
+				if (slot === undefined) return
+				const step = plan[slot]
+				if (step === undefined) return
+				const edit: SequenceEdit<T> =
+					step.operation === 'keep'
+						? { operation: 'keep', value: element, before: index, after: step.afterIndex }
+						: { operation: 'delete', value: element, before: index }
+				INTRINSICS.freeze(edit)
+				edits[slot] = edit
+			},
+		])
+		INTRINSICS.reflect.apply(INTRINSICS.each, after, [
+			(element: T, index: number) => {
+				const slot: number | undefined = INTRINSICS.reflect.apply(INTRINSICS.fetch, afterSlots, [
+					index,
+				])
+				if (slot === undefined) return
+				const edit: SequenceEdit<T> = { operation: 'insert', value: element, after: index }
+				INTRINSICS.freeze(edit)
+				edits[slot] = edit
+			},
+		])
+		INTRINSICS.freeze(edits)
+		return edits
+	}, 'computeSequenceDiff')
+}
+
+/**
+ * Outlines a strict JSON tree to bounded depth, array entries, and UTF-16 string length.
+ *
+ * @param node - The strict JSON node to outline
+ * @param depth - The container depth budget before collapsing branches to counts
+ * @param entries - The maximum number of leading elements kept in each array
+ * @param text - The maximum UTF-16 length kept for each string before clipping
+ * @returns A valid strict JSON outline
+ *
+ * @example
+ * ```ts
+ * renderValueOutline([1, 2, 3], 2, 1, 16) // [1, { $omitted: 2, $length: 3 }]
+ * ```
+ */
+export function renderValueOutline(
+	node: JSONValue,
+	depth: number,
+	entries: number,
+	text: number,
+): JSONValue {
+	if (node === null || isBoolean(node) || isNumber(node)) return node
+	if (isString(node)) {
+		if (node.length <= text) return node
+		const bound =
+			text > 0 && (node[text - 1] ?? '') >= '\uD800' && (node[text - 1] ?? '') <= '\uDBFF'
+				? text - 1
+				: text
+		const head: string = INTRINSICS.reflect.apply(INTRINSICS.slice, node, [0, bound])
+		const clipped: Record<string, JSONValue> = INTRINSICS.create(null)
+		clipped.$length = node.length
+		clipped.$omitted = node.length - head.length
+		clipped.value = head
+		return clipped
+	}
+	if (isArray(node)) {
+		if (node.length === 0) return []
+		if (depth <= 0) {
+			const summary: Record<string, JSONValue> = INTRINSICS.create(null)
+			summary.$omitted = node.length
+			summary.$length = node.length
+			return summary
+		}
+		const kept = INTRINSICS.min(entries, node.length)
+		const out: JSONValue[] = []
+		for (let index = 0; index < kept; index++) {
+			const element = node[index]
+			if (element !== undefined) {
+				out[out.length] = renderValueOutline(element, depth - 1, entries, text)
+			}
+		}
+		if (node.length > kept) {
+			const summary: Record<string, JSONValue> = INTRINSICS.create(null)
+			summary.$omitted = node.length - kept
+			summary.$length = node.length
+			out[out.length] = summary
+		}
+		return out
+	}
+	const keys = INTRINSICS.keys(node)
+	if (depth <= 0) {
+		const summary: Record<string, JSONValue> = INTRINSICS.create(null)
+		summary.$omitted = keys.length
+		summary.$length = keys.length
+		return summary
+	}
+	const out: Record<string, JSONValue> = INTRINSICS.create(null)
+	for (let index = 0; index < keys.length; index++) {
+		const key = keys[index]
+		if (key === undefined) continue
+		const child = node[key]
+		if (child !== undefined) out[key] = renderValueOutline(child, depth - 1, entries, text)
+	}
+	return out
+}
+
+/**
+ * Produces a valid JSON structural outline and optional path slice under a measured budget.
+ *
+ * @remarks
+ * Pure, tokenizer-free, and stateless: retains root and first-level key skeletons, keeps up to
+ * `entries` leading array elements with `{ $omitted, $length }` counts, and clips long strings
+ * with `{ $length, $omitted, value }`. Uses `options.measure` when supplied, defaulting to
+ * UTF-16 `text.length`, and falls back to bare root keys when even the compact outline exceeds
+ * `limit`.
+ *
+ * @param value - The strict JSON value to outline
+ * @param options - Budget, depth, array-entry, string-length, path, and measure settings
+ * @returns A valid strict JSON outline
+ * @throws {ContractError} When the value, options, or selected path is invalid
+ *
+ * @example
+ * ```ts
+ * truncateValue({ values: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] }, { limit: 25, entries: 2 })
+ * // { values: [1, 2, { $omitted: 8, $length: 10 }] }
+ * ```
+ */
+export function truncateValue(value: unknown, options?: TruncateValueOptions): JSONValue {
+	return contain(() => {
+		const resolved = resolveOptions(
+			options,
+			{
+				limit: defaultOption(isNonNegativeInteger, FAULT_TEXT_LIMIT, {
+					limit: 'a non-negative integer',
+				}),
+				depth: defaultOption(isNonNegativeInteger, 4, { limit: 'a non-negative integer' }),
+				entries: defaultOption(isNonNegativeInteger, 4, { limit: 'a non-negative integer' }),
+				text: defaultOption(isNonNegativeInteger, 128, { limit: 'a non-negative integer' }),
+				path: optionalOption(
+					(candidate): candidate is FieldPath => isString(candidate) || isArray(candidate),
+					{ limit: 'a field path' },
+				),
+				measure: optionalOption(isFunction, { limit: 'a measure function' }),
+			},
+			{ door: 'truncateValue' },
+		)
+		const root = snapshotStrictJSON(value, 'truncateValue')
+		const selected: { node: JSONValue } = { node: root }
+		if (resolved.path !== undefined) {
+			const segments = readValidatedPath(resolved.path, 'truncateValue', true)
+			for (let index = 0; index < segments.length; index++) {
+				const key = segments[index]
+				if (key === undefined) continue
+				if (isArray(selected.node)) {
+					const numeric = parseIndexSegment(key)
+					const child = numeric === undefined ? undefined : selected.node[numeric]
+					if (child === undefined) {
+						throw new ContractError('truncateValue: path index out of bounds', {
+							code: 'structure',
+							context: { path: segments },
+						})
+					}
+					selected.node = child
+				} else if (isObject(selected.node)) {
+					const child = INTRINSICS.own(selected.node, key) ? selected.node[key] : undefined
+					if (child === undefined) {
+						throw new ContractError('truncateValue: path key absent', {
+							code: 'structure',
+							context: { path: segments },
+						})
+					}
+					selected.node = child
+				} else {
+					throw new ContractError('truncateValue: path traverses a non-container', {
+						code: 'structure',
+						context: { path: segments },
+					})
+				}
+			}
+		}
+		const state = {
+			initial: true,
+			depth: resolved.depth,
+			entries: resolved.entries,
+			text: resolved.text,
+			result: selected.node,
+		}
+		for (let step = 0; step < 33; step++) {
+			const serialized = INTRINSICS.stringify(state.result)
+			if (serialized !== undefined) {
+				const measured: unknown =
+					resolved.measure === undefined
+						? serialized.length
+						: INTRINSICS.reflect.apply(resolved.measure, undefined, [serialized])
+				if (!isFiniteNumber(measured) || measured < 0) {
+					throw new ContractError('truncateValue: measure must return a non-negative number', {
+						code: 'bound',
+						context: { received: preview(measured) },
+					})
+				}
+				if (measured <= resolved.limit) return state.result
+			}
+			if (state.initial) state.initial = false
+			else if (state.text > 16) state.text = INTRINSICS.floor(state.text / 2)
+			else if (state.text > 0) state.text = 0
+			else if (state.entries > 0) state.entries = INTRINSICS.floor(state.entries / 2)
+			else if (state.depth > 1) state.depth -= 1
+			else break
+			state.result = renderValueOutline(selected.node, state.depth, state.entries, state.text)
+		}
+		if (isObject(selected.node) && !isArray(selected.node)) {
+			const bare: Record<string, JSONValue> = INTRINSICS.create(null)
+			const keys = INTRINSICS.keys(selected.node)
+			for (let index = 0; index < keys.length; index++) {
+				const key = keys[index]
+				if (key !== undefined) bare[key] = null
+			}
+			return bare
+		}
+		return state.result
+	}, 'truncateValue')
 }
